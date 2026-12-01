@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <title>oi-kit Reranker</title>
 <h1>oi-kit Reranker</h1>
-<p>Configure an OpenAI-compatible provider. The provider receives a reduced copy of the current page to identify result cards, then the detected search query and visible card text to rank them.</p>
+<p>Configure an OpenAI-compatible provider. The provider receives a reduced copy of the current page to identify result cards, then the detected query and visible card text to rank them. Follow-up messages and replies are also sent to the provider for refinement.</p>
 <form id="settings">
   <p><label>Endpoint <input id="endpoint" type="url" required size="45" placeholder="https://api.openai.com/v1/chat/completions"></label></p>
   <p><label>Model <input id="model" required placeholder="gpt-4.1-mini"></label></p>
@@ -13,7 +13,19 @@
 </form>
 <p id="status" role="status"></p>
 <p id="query"></p>
-<ol id="matches"></ol>
+<section id="refinement" aria-labelledby="refinement-heading" hidden>
+  <h2 id="refinement-heading">Refine these results</h2>
+  <p>Ask about the current results or tell the model what to prioritize. Follow-ups use only the cards from this search.</p>
+  <div id="chat-log" role="log" aria-label="Refinement conversation"></div>
+  <form id="chat-form">
+    <label for="chat-message">Follow-up</label><br>
+    <textarea id="chat-message" rows="3" placeholder="Prioritize quieter trails" required></textarea><br>
+    <button type="submit">Send</button>
+    <button type="button" id="chat-cancel" hidden>Cancel</button>
+  </form>
+  <p id="chat-status" role="status"></p>
+</section>
+<ol id="matches" aria-label="Ranked results"></ol>
 <details id="debug-details">
   <summary>Debug information</summary>
   <pre id="debug"></pre>

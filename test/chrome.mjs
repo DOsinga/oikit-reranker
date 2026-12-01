@@ -14,6 +14,10 @@ const staticPage = await readFile(new URL('../extension/sample.html', import.met
 const spaPage = await readFile(new URL('./spa.html', import.meta.url));
 let providerRequests = 0;
 const rankingRequests = [];
+const chatRequests = [];
+let chatReply = { reply: 'Pine Trail is now first.', order: [1, 3, 2] };
+let holdChat = false;
+let respondToChat;
 let rankingOrder = [3, 1, 2];
 let holdRanking = false;
 let respondToRanking;
@@ -29,7 +33,11 @@ const server = createServer(async (req, res) => {
       res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] }));
     };
     if (data.page) respond({ cardSelector: 'main li' });
-    else {
+    else if ('order' in data) {
+      chatRequests.push({ data, turns: messages.slice(2) });
+      if (holdChat) respondToChat = () => respond(chatReply);
+      else respond(chatReply);
+    } else {
       rankingRequests.push({ prompt: messages[0].content, data });
       if (holdRanking) respondToRanking = () => respond({ order: rankingOrder });
       else respond({ order: rankingOrder });
@@ -192,10 +200,64 @@ try {
   assert.deepEqual(await ranked(), [original[2], original[0], original[1]]);
   assert.deepEqual(cardTexts(await extract()), original);
 
+  const sendChat = message => evaluate(panel, `
+    document.querySelector('#chat-message').value = ${JSON.stringify(message)};
+    document.querySelector('#chat-form').requestSubmit();
+  `);
+  const chatStatus = () => evaluate(panel, text('#chat-status'));
+  const transcript = () => evaluate(panel, `[...document.querySelectorAll('#chat-log p')].map(line => line.textContent)`);
+  assert.equal(await evaluate(panel, `document.querySelector('#refinement').hidden`), false);
+  await sendChat('Put Pine first.');
+  await until('updated ranking from chat', async () => (await chatStatus()).startsWith('Ranking updated'));
+  assert.deepEqual(chatRequests[0].data, { ...extraction, order: [3, 1, 2] });
+  assert.deepEqual(chatRequests[0].turns, [{ role: 'user', content: 'Put Pine first.' }]);
+  const refinedOrder = [original[0], original[2], original[1]];
+  assert.deepEqual(await ranked(), refinedOrder);
+  assert.deepEqual(await transcript(), ['You: Put Pine first.', 'Assistant: Pine Trail is now first.']);
+
+  chatReply = { reply: '<em>There are three trails.</em>', order: null };
+  await sendChat('How many trails are there?');
+  await until('answer-only follow-up', async () => (await transcript()).length === 4);
+  assert.deepEqual(chatRequests[1].data, { ...extraction, order: [1, 3, 2] });
+  assert.deepEqual(chatRequests[1].turns, [
+    { role: 'user', content: 'Put Pine first.' },
+    { role: 'assistant', content: 'Pine Trail is now first.' },
+    { role: 'user', content: 'How many trails are there?' },
+  ]);
+  assert.equal((await transcript()).at(-1), 'Assistant: <em>There are three trails.</em>');
+  assert.equal(await evaluate(panel, `document.querySelector('#chat-log em') === null`), true);
+  assert.deepEqual(await ranked(), refinedOrder);
+  assert.deepEqual(cardTexts(await extract()), original);
+
+  chatReply = { reply: 'This must not render.', order: [2, 2, 2] };
+  await sendChat('Try an invalid ranking.');
+  await until('invalid chat order to be rejected', async () => (await chatStatus()).includes('exactly once'));
+  assert.deepEqual(await ranked(), refinedOrder);
+  assert.equal((await transcript()).length, 4);
+
+  chatReply = { reply: 'This must not render.', order: [2, 1, 3] };
+  holdChat = true;
+  await sendChat('Show the original list.');
+  await until('pending chat response', () => respondToChat);
+  await evaluate(page, `document.querySelector('main h1').textContent = 'Search results for “parks”'`);
+  respondToChat();
+  respondToChat = undefined;
+  holdChat = false;
+  await until('stale chat response to be rejected', async () => (await chatStatus()).includes('query or results changed'));
+  assert.deepEqual(await ranked(), refinedOrder);
+  assert.equal((await transcript()).length, 4);
+  const chatCount = chatRequests.length;
+  await sendChat('Try again after the search changed.');
+  await until('stale page to block chat', async () => (await chatStatus()).includes('query or results changed'));
+  assert.equal(chatRequests.length, chatCount);
+  await evaluate(page, `document.querySelector('main h1').textContent = 'Search results for “trails”'`);
+
   rankingOrder = [3, 1, 1];
   await submitRank();
   await until('invalid order to be rejected', async () => (await panelStatus()).includes('exactly once'));
   assert.deepEqual(await ranked(), []);
+  assert.equal(await evaluate(panel, `document.querySelector('#refinement').hidden`), true);
+  assert.deepEqual(await transcript(), []);
 
   rankingOrder = [3, 1, 2];
   holdRanking = true;
@@ -251,10 +313,25 @@ try {
   extraction = await extract();
   assert.deepEqual(cardTexts(extraction), ['Apple', 'Pear', 'Plum']);
   assert.equal(extraction.query, null);
-  const beforeMissing = rankingRequests.length;
-  await submitRank();
-  await until('no query message', async () => (await panelStatus()).includes('single search query'));
-  assert.equal(rankingRequests.length, beforeMissing);
+  const expectRefinementWithoutQuery = async () => {
+    const beforeRanking = rankingRequests.length;
+    const beforeInspection = providerRequests;
+    await submitRank();
+    await until('chat to be ready without a query', async () => providerRequests > beforeInspection
+      && (await panelStatus()).includes('No clear search query'));
+    assert.equal(await evaluate(panel, `document.querySelector('#refinement').hidden`), false);
+    assert.deepEqual(await ranked(), ['Apple', 'Pear', 'Plum']);
+    assert.deepEqual(await transcript(), []);
+    assert.equal(rankingRequests.length, beforeRanking);
+    chatReply = { reply: 'Pear is now first.', order: [2, 1, 3] };
+    await sendChat('Prefer pear.');
+    await until('a refined ranking from the chat message', async () => (await chatStatus()).startsWith('Ranking updated'));
+    assert.deepEqual(chatRequests.at(-1).data, { ...extraction, order: [1, 2, 3] });
+    assert.deepEqual(chatRequests.at(-1).turns, [{ role: 'user', content: 'Prefer pear.' }]);
+    assert.deepEqual(await ranked(), ['Pear', 'Apple', 'Plum']);
+    assert.deepEqual(cardTexts(await extract()), ['Apple', 'Pear', 'Plum']);
+  };
+  await expectRefinementWithoutQuery();
   await evaluate(page, `
     document.querySelector('main').insertAdjacentHTML('afterbegin', '<input type="search" value="stale"><input type="search" hidden value="ignore">');
     document.querySelector('input[type=search]').value = 'fruit';
@@ -262,6 +339,7 @@ try {
   assert.equal((await extract()).query, 'fruit');
   await evaluate(page, `document.querySelector('main').insertAdjacentHTML('afterbegin', '<input type="search" value="vegetables">')`);
   assert.equal((await extract()).query, null);
+  await expectRefinementWithoutQuery();
   await evaluate(page, click('button'));
   assert.equal(await evaluate(page, text('li')), 'Blueberry');
   await waitForPanelDisabled();
@@ -269,7 +347,7 @@ try {
   panel = await openPanel();
   extraction = await extract();
   assert.deepEqual(cardTexts(extraction), ['Blueberry', 'Raspberry', 'Strawberry']);
-  console.log('Chrome: panel loaded oi-kit/WASM and displayed a validated ranking with no input caps, rejected invalid/stale rankings, supported cancellation, skipped ranking without a query, and reopened after navigation.');
+  console.log('Chrome: panel loaded oi-kit/WASM and displayed an initial ranking and multi-turn refinements, rejected invalid/stale rankings, supported cancellation, enabled chat without a clear query, and reopened after navigation.');
 } finally {
   chrome.kill();
   await exited;

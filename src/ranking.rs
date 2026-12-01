@@ -35,6 +35,9 @@ extern "C" {
 
     #[wasm_bindgen(method, catch, js_name = rankCards)]
     async fn rank_cards(this: &RankingHost, input: &str) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = refineCards)]
+    async fn refine_cards(this: &RankingHost, input: &str) -> Result<JsValue, JsValue>;
 }
 
 #[derive(Default, Deserialize, JsonSchema)]
@@ -60,6 +63,31 @@ struct Extraction {
 #[derive(Serialize)]
 struct Ranking {
     extraction: Extraction,
+    order: Vec<u32>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ChatTurn {
+    question: String,
+    reply: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Refinement {
+    #[serde(skip_serializing)]
+    selector: String,
+    extraction: Extraction,
+    order: Vec<u32>,
+    history: Vec<ChatTurn>,
+    message: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RefinementReply {
+    reply: String,
     order: Option<Vec<u32>>,
 }
 
@@ -67,6 +95,7 @@ struct Session {
     conversation: Conversation,
     host: RankingHost,
     host_error: RefCell<Option<JsValue>>,
+    refinement: Option<Refinement>,
 }
 
 impl MachineSession for Session {
@@ -80,6 +109,41 @@ impl MachineSession for Session {
 }
 
 impl Session {
+    fn new(host: RankingHost, refinement: Option<Refinement>) -> Self {
+        Self {
+            conversation: Conversation::new_unvalidated([
+                Message::user().with_text("Check the active search results.")
+            ]),
+            host,
+            host_error: RefCell::new(None),
+            refinement,
+        }
+    }
+
+    fn last(&self) -> Result<&Message> {
+        self.conversation
+            .last()
+            .context("oi-kit returned no message")
+    }
+
+    fn current_extraction(&self) -> Result<Extraction> {
+        extraction_from(self.last()?)
+    }
+
+    fn model_text(&self) -> Result<&str> {
+        self.last()?
+            .content
+            .iter()
+            .find_map(|part| part.as_text())
+            .context("oi-kit returned no model response")
+    }
+
+    fn js_error(&self, error: anyhow::Error) -> JsValue {
+        self.host_error
+            .take()
+            .unwrap_or_else(|| js_error(&error.to_string()))
+    }
+
     fn host_string(&self, value: Result<JsValue, JsValue>) -> Result<String> {
         value
             .map_err(|error| {
@@ -161,10 +225,26 @@ fn extraction_from(message: &Message) -> Result<Extraction> {
     Ok(serde_json::from_value(value.clone())?)
 }
 
+fn validate_order(order: &[u32], extraction: &Extraction) -> Result<()> {
+    let mut ids: HashSet<_> = extraction.results.iter().map(|card| card.id).collect();
+    if order.len() != ids.len() || !order.iter().all(|id| ids.remove(id)) {
+        bail!("Model ranking must include every result ID exactly once.");
+    }
+    Ok(())
+}
+
+fn require_current(expected: &Extraction, actual: &Extraction) -> Result<()> {
+    if actual != expected {
+        bail!("The query or results changed. Rank the active tab again.");
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum BrowserInference {
     Select,
     Rank,
+    Refine,
 }
 
 impl Operation<Session> for BrowserInference {
@@ -172,6 +252,7 @@ impl Operation<Session> for BrowserInference {
         match self {
             Self::Select => "select_cards",
             Self::Rank => "rank_cards",
+            Self::Refine => "refine_cards",
         }
     }
 }
@@ -181,14 +262,14 @@ impl Inference<Session> for BrowserInference {
     fn applies(&self, conversation: &Conversation) -> bool {
         match self {
             Self::Select => conversation.messages().len() == 1,
-            Self::Rank => conversation.last().is_some_and(Message::is_tool_response),
+            Self::Rank | Self::Refine => conversation.last().is_some_and(Message::is_tool_response),
         }
     }
 
     async fn infer(
         &self,
         session: &Session,
-        conversation: &Conversation,
+        _: &Conversation,
         _: InferenceInput,
         _: &Emitter,
     ) -> Result<OperationResult> {
@@ -198,15 +279,19 @@ impl Inference<Session> for BrowserInference {
                 applied([extract_request("initial-extraction", &selector).into()])
             }
             Self::Rank => {
-                let extraction =
-                    extraction_from(conversation.last().context("Missing extraction response")?)?;
+                let extraction = session.current_extraction()?;
                 let input = serde_json::to_string(&extraction)?;
                 let returned = session.host_string(session.host.rank_cards(&input).await)?;
-                let order: Vec<u32> = serde_json::from_str(&returned)?;
-                let mut ids: HashSet<_> = extraction.results.iter().map(|card| card.id).collect();
-                if order.len() != ids.len() || !order.iter().all(|id| ids.remove(id)) {
-                    bail!("Model ranking must include every result ID exactly once.");
-                }
+                applied([Message::assistant().with_text(returned).into()])
+            }
+            Self::Refine => {
+                let input = serde_json::to_string(
+                    session
+                        .refinement
+                        .as_ref()
+                        .context("Missing chat context")?,
+                )?;
+                let returned = session.host_string(session.host.refine_cards(&input).await)?;
                 applied([Message::assistant().with_text(returned).into()])
             }
         }
@@ -229,16 +314,25 @@ async fn append_step(
 }
 
 #[allow(clippy::arc_with_non_send_sync)] // oi-kit accepts Arc on single-threaded WASM.
+fn ranking_machine(
+    inferences: &[BrowserInference],
+    cancel: CancellationToken,
+) -> StateMachine<'static, Session> {
+    let mut steps = vec![Step::Operation(Arc::new(
+        ToolOperation::new().with_async_tool::<ExtractCards>(),
+    ))];
+    steps.extend(
+        inferences
+            .iter()
+            .map(|step| Step::Inference(Arc::new(*step))),
+    );
+    StateMachine::new(steps, cancel)
+}
+
 async fn rank_page(session: &mut Session) -> Result<Ranking> {
     let cancel = CancellationToken::new();
-    let machine = StateMachine::new(
-        vec![
-            Step::Operation(Arc::new(
-                ToolOperation::new().with_async_tool::<ExtractCards>(),
-            )),
-            Step::Inference(Arc::new(BrowserInference::Select)),
-            Step::Inference(Arc::new(BrowserInference::Rank)),
-        ],
+    let machine = ranking_machine(
+        &[BrowserInference::Select, BrowserInference::Rank],
         cancel.clone(),
     );
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -259,64 +353,96 @@ async fn rank_page(session: &mut Session) -> Result<Ranking> {
         .context("oi-kit did not request card extraction")?
         .to_owned();
     append_step(&machine, session, &emit).await?;
-    let extraction = extraction_from(
-        session
-            .conversation
-            .last()
-            .context("Missing extraction response")?,
-    )?;
+    let extraction = session.current_extraction()?;
     if extraction.query.is_none() {
-        return Ok(Ranking {
-            extraction,
-            order: None,
-        });
+        let order = extraction.results.iter().map(|card| card.id).collect();
+        return Ok(Ranking { extraction, order });
     }
 
     append_step(&machine, session, &emit).await?;
-    let order = session
-        .conversation
-        .last()
-        .and_then(|message| message.content.iter().find_map(|part| part.as_text()))
-        .context("oi-kit returned no ranking")?;
-    let order = serde_json::from_str(order)?;
+    let order: Vec<u32> = serde_json::from_str(session.model_text()?)?;
+    validate_order(&order, &extraction)?;
 
-    // Verify against another live extraction, not the stale snapshot used when
-    // selecting cards. This dispatches the exact same read-only tool.
+    // Re-read the live page with the same tool before returning an order.
+    let current = reread(&machine, session, &emit, "verify-extraction", &selector).await?;
+    require_current(&extraction, &current)?;
+    Ok(Ranking { extraction, order })
+}
+
+async fn reread(
+    machine: &StateMachine<'_, Session>,
+    session: &mut Session,
+    emit: &Emitter,
+    id: &str,
+    selector: &str,
+) -> Result<Extraction> {
     session
         .conversation
         .messages_mut()
-        .push(extract_request("verify-extraction", &selector));
-    append_step(&machine, session, &emit).await?;
-    let current = extraction_from(
-        session
-            .conversation
-            .last()
-            .context("Missing verification response")?,
-    )?;
-    if current != extraction {
-        bail!("The query or results changed. Inspect again.");
+        .push(extract_request(id, selector));
+    append_step(machine, session, emit).await?;
+    session.current_extraction()
+}
+
+async fn refine(session: &mut Session) -> Result<RefinementReply> {
+    let context = session
+        .refinement
+        .as_ref()
+        .context("Missing chat context")?;
+    if context.message.trim().is_empty() {
+        bail!("Refinement needs a message.");
     }
-    Ok(Ranking {
-        extraction,
-        order: Some(order),
-    })
+    validate_order(&context.order, &context.extraction)?;
+    let selector = context.selector.clone();
+
+    let cancel = CancellationToken::new();
+    let machine = ranking_machine(&[BrowserInference::Refine], cancel.clone());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let emit = Emitter::new(tx, cancel);
+
+    let current = reread(&machine, session, &emit, "check-chat-page", &selector).await?;
+    require_current(
+        &session
+            .refinement
+            .as_ref()
+            .expect("session has chat context")
+            .extraction,
+        &current,
+    )?;
+
+    append_step(&machine, session, &emit).await?;
+    let mut answer: RefinementReply = serde_json::from_str(session.model_text()?)
+        .context("Invalid refinement response (expected reply and optional order)")?;
+    if answer.reply.trim().is_empty() {
+        bail!("Model returned an empty reply.");
+    }
+    answer.reply = answer.reply.trim().to_owned();
+    if let Some(order) = &answer.order {
+        validate_order(order, &current)?;
+    }
+
+    let updated = reread(&machine, session, &emit, "verify-chat-page", &selector).await?;
+    require_current(&current, &updated)?;
+    Ok(answer)
 }
 
 #[wasm_bindgen]
 pub async fn rerank_page(host: RankingHost) -> Result<String, JsValue> {
-    let mut session = Session {
-        conversation: Conversation::new_unvalidated([
-            Message::user().with_text("Rerank the active search results.")
-        ]),
-        host,
-        host_error: RefCell::new(None),
-    };
-    let outcome = rank_page(&mut session).await.map_err(|error| {
-        session
-            .host_error
-            .take()
-            .unwrap_or_else(|| js_error(&error.to_string()))
-    })?;
+    let mut session = Session::new(host, None);
+    let outcome = rank_page(&mut session)
+        .await
+        .map_err(|error| session.js_error(error))?;
+    serde_json::to_string(&outcome).map_err(|error| js_error(&error.to_string()))
+}
+
+#[wasm_bindgen]
+pub async fn refine_page(host: RankingHost, input: String) -> Result<String, JsValue> {
+    let context: Refinement =
+        serde_json::from_str(&input).map_err(|error| js_error(&error.to_string()))?;
+    let mut session = Session::new(host, Some(context));
+    let outcome = refine(&mut session)
+        .await
+        .map_err(|error| session.js_error(error))?;
     serde_json::to_string(&outcome).map_err(|error| js_error(&error.to_string()))
 }
 
