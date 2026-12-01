@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Client-rendered results fixture</title>
+<button type="button">Change route</button>
+<main></main>
+<script>
+  function render(names) {
+    const list = document.createElement('ul');
+    for (const name of names) {
+      const item = document.createElement('li');
+      const heading = document.createElement('h2');
+      const link = document.createElement('a');
+      link.href = `/${name.toLowerCase()}`;
+      link.textContent = name;
+      heading.append(link);
+      item.append(heading);
+      list.append(item);
+    }
+    document.querySelector('main').replaceChildren(list);
+  }
+  render(['Apple', 'Pear', 'Plum']);
+  document.querySelector('button').addEventListener('click', () => {
+    history.pushState({}, '', '/test/spa.html?search=berries');
+    render(['Blueberry', 'Raspberry', 'Strawberry']);
+  });
+</script>
+</html>
