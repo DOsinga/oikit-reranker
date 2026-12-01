@@ -91,7 +91,7 @@ The service worker handles extension lifecycle work and settings that do not bel
 
 The first Phase 1 experiment removes scripts, styles, SVG, embedded content, and similar non-content elements from a copy of the page, then sends the remaining HTML to a user-configured model. The model returns exactly one value: a CSS selector matching the repeated search-result cards. Local code does not identify candidate lists or ask for title, link, query, or other field selectors yet.
 
-The selector is untrusted input. The extension validates its type and length, applies it read-only in Chrome's isolated world, and prints the text of every matched card in the debug panel. This experiment is successful when the model reliably identifies the cards on real result pages. More aggressive reduction, structured field extraction, and reranking come later. Model-generated JavaScript is never injected into the page.
+The selector is untrusted input. The extension validates its type and length, applies it read-only in Chrome's isolated world, and extracts visible card text. More aggressive reduction and structured field extraction come later. Model-generated JavaScript is never injected into the page.
 
 Useful model evidence includes:
 
@@ -108,7 +108,7 @@ Negative evidence includes navigation menus, comment threads, tables of contents
 
 Use oi-kit to identify the search control associated with the selected result list, then read the current value from the live DOM, not the placeholder or HTML `value` attribute. Consider only visible, semantically identified search fields associated with the results. Ignore unrelated fields, even if they are also search boxes.
 
-Prefer a visible query label or heading that explicitly identifies the submitted query for the selected list. It can supply the query when the field is missing or empty, and takes precedence over an unsubmitted edit in the search box. If competing sources can’t be resolved, or no source yields a nonempty query, stop without a model call or a second prompt. Don’t guess from result titles or send arbitrary form values. Keep only the chosen query text, trim surrounding whitespace, and enforce a length limit.
+Prefer a visible query label or heading that explicitly identifies the submitted query for the selected list. It can supply the query when the field is missing or empty, and takes precedence over an unsubmitted edit in the search box. If competing sources can’t be resolved, or no source yields a nonempty query, stop without a model call or a second prompt. Don’t guess from result titles or send arbitrary form values. Keep only the chosen query text, and trim surrounding whitespace.
 
 ### Result representation
 
@@ -127,7 +127,7 @@ type SearchResult = {
 };
 ```
 
-`visibleText` is a bounded fallback, not an unbounded dump of the item's DOM. Hidden text, scripts, styles, form values, and unrelated ancestor text are excluded. Duplicate fields and boilerplate should be removed before model submission.
+`visibleText` is a text-only fallback, not a dump of the item's DOM. Hidden text, scripts, styles, form values, and unrelated ancestor text are excluded. Duplicate fields and boilerplate should be removed before model submission.
 
 The DOM mapping is held separately in the content script:
 
@@ -178,11 +178,9 @@ Requirements for the ranker:
 - no unknown IDs appear;
 - `order` is the sole source of truth for placement; optional scores are display-only and cannot override it;
 - invalid output is rejected rather than partially applied;
-- requests can be cancelled;
-- the number and size of candidates are bounded; and
-- long lists can be ranked in batches followed by a merge or tournament pass.
+- requests can be cancelled.
 
-The first implementation can use one model call for a modest result set. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
+The first implementation sends the full detected query and all matched cards’ visible text in one ranking call, with no extension-imposed count or text limits. The configured provider can still reject requests that exceed its limits. It requires only an exact permutation as output and renders the result in the side panel without moving DOM nodes. The prompt downweights clearly labeled sponsored results when comparable organic results are available. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
 
 The extracted query and candidate text are untrusted page data. Keep them in separate fields, treat neither as model instructions, and act only on schema-valid ranking output.
 
@@ -261,7 +259,7 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 
 - Implement page snapshotting and stable element IDs.
 - Implement result-list candidate detection and confidence reporting.
-- Extract the active query and bounded `SearchResult` records.
+- Extract the active query and `SearchResult` records.
 - Add candidate highlighting and a debug view of extracted records.
 - Build a fixture corpus covering several result-page shapes and common false positives.
 

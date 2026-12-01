@@ -3,12 +3,13 @@
 <meta charset="utf-8">
 <title>oi-kit Reranker</title>
 <h1>oi-kit Reranker</h1>
-<p>Configure an OpenAI-compatible provider. A reduced copy of the current page is sent to it to identify search results.</p>
+<p>Configure an OpenAI-compatible provider. The provider receives a reduced copy of the current page to identify result cards, then the detected search query and visible card text to rank them.</p>
 <form id="settings">
   <p><label>Endpoint <input id="endpoint" type="url" required size="45" placeholder="https://api.openai.com/v1/chat/completions"></label></p>
   <p><label>Model <input id="model" required placeholder="gpt-4.1-mini"></label></p>
   <p><label>API key <input id="api-key" type="password" autocomplete="off"></label></p>
-  <button type="submit">Save and inspect active tab</button>
+  <button type="submit">Save and rank active tab</button>
+  <button id="cancel" type="button" hidden>Cancel</button>
 </form>
 <p id="status" role="status"></p>
 <p id="query"></p>
