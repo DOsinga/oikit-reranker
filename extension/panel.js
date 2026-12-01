@@ -53,8 +53,6 @@ async function inspect(settings) {
     diagnostics.cardSelector = cardSelector;
     showDebug(diagnostics);
 
-    const currentTab = await activeTab();
-    if (currentTab.id !== tabId || currentTab.url !== snapshot.url) throw new Error('The active page changed. Inspect again.');
     await chrome.scripting.executeScript({ target: { tabId }, files: ['model-bridge.js'] });
     const [{ result: extraction }] = await chrome.scripting.executeScript({
       target: { tabId }, func: selector => globalThis.rerankerModel.sortCardsAlphabetically(selector), args: [cardSelector],
