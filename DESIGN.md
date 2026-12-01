@@ -2,15 +2,15 @@
 
 ## Goal
 
-Build a general-purpose Chrome extension that can rerank search results on the current page according to a criterion supplied by the user.
+Build a general-purpose Chrome extension that can rerank search results on the current page against the search query already on the page, without asking the user to enter it again.
 
 The extension should:
 
 1. inspect the current page with oi-kit compiled to WebAssembly;
 2. decide whether the page contains a list of search results;
 3. extract the result items and enough context to compare them;
-4. ask the user what they care about;
-5. use a small decision model, similar to JEV, to score the items against that criterion; and
+4. recover the query associated with those results from the page;
+5. use a small decision model, similar to JEV, to score the items against that query; and
 6. show the same results in the new order without losing links or useful page behavior.
 
 Phase 2 expands the candidate set by finding and following the page's “next” control before reranking.
@@ -31,12 +31,9 @@ Phase 2 expands the candidate set by finding and following the page's “next”
 2. The extension inspects the page.
 3. If no plausible result list is found, it reports that it could not identify search results and leaves the page unchanged.
 4. If multiple plausible lists are found, the extension highlights the best candidate and lets the user confirm it. A later version may allow selecting another candidate.
-5. The extension asks for a criterion, for example:
-   - “Best laptop for travel and software development under $1,500”
-   - “Most relevant papers for evaluating retrieval systems”
-   - “Hotels that are quiet and close to public transport”
+5. The extension reads the existing query (for example, “quiet hotels near public transport” from the results page’s search box). It shows the detected query and proceeds without asking the user to type or confirm it. If no reliable query is available, it explains why it can’t rerank and leaves the page unchanged.
 6. The extension evaluates the extracted results and displays progress.
-7. The page is reranked. Each item may show its rank and a short reason. The extension provides controls to restore the original order and rerun with a different criterion.
+7. The page is reranked. Each item may show its rank and a short reason. The extension provides controls to restore the original order and rerun after changing the search on the source site.
 
 The first version should rank only results already present in the page. It should not automatically navigate, submit forms, or load more results.
 
@@ -47,6 +44,7 @@ The UI should distinguish:
 - the page is inaccessible to extensions, such as a browser-internal page;
 - no repeated result structure was found;
 - a result structure was found but too little text could be extracted;
+- the current results have no identifiable query, or the available query signals are ambiguous;
 - oi-kit/WASM initialization failed;
 - the decision model failed, timed out, or returned invalid output; and
 - the page changed while ranking was in progress.
@@ -59,7 +57,7 @@ The extension uses Chrome Manifest V3 and has four main parts.
 
 ### Extension UI
 
-A side panel is preferable to a small popup because it can hold the criterion, detection status, progress, explanations, and restore controls while the page stays visible. A popup is acceptable for an initial spike.
+A side panel is preferable to a small popup because it can show the detected query, detection status, progress, explanations, and restore controls while the page stays visible. A popup is acceptable for an initial spike.
 
 The UI owns the user-visible workflow but does not directly manipulate the page. It sends typed messages to the content script and background service worker.
 
@@ -70,7 +68,7 @@ The content script is the bridge to the current page. It:
 - builds a sanitized representation of the page for oi-kit;
 - maps oi-kit references back to live DOM elements;
 - visually highlights candidate result containers;
-- extracts structured result data;
+- extracts the query and structured result data;
 - applies the chosen order; and
 - restores the original order.
 
@@ -102,6 +100,12 @@ Detection is a ranking problem rather than a yes/no selector. The extension shou
 Negative evidence includes navigation menus, comment threads, tables of contents, carousels, and repeated controls with little item-specific content.
 
 A candidate result list should contain at least a small configurable number of usable items. Detection returns candidate lists with confidence and evidence. The initial implementation uses the highest-confidence candidate above a threshold and asks for confirmation when confidence is marginal.
+
+### Recovering the active query
+
+Use oi-kit to identify the search control associated with the selected result list, then read the current value from the live DOM, not the placeholder or HTML `value` attribute. Consider only visible, semantically identified search fields (for example, a `type="search"` input or a `searchbox` role) associated with the results. Ignore unrelated fields, even if they are also search boxes.
+
+Prefer a visible query label or heading that explicitly identifies the submitted query for the selected list (for example, “Results for ‘wireless headphones’”). It can supply the query when the field is missing or empty, and takes precedence over an unsubmitted edit in the search box. If competing sources can’t be resolved, or no source yields a nonempty query, stop without a model call or a second prompt. Don’t guess from result titles or send arbitrary form values. Keep only the chosen query text, trim surrounding whitespace, and enforce a length limit.
 
 ### Result representation
 
@@ -135,17 +139,17 @@ type ResultDomRef = {
 
 ### Handling dynamic pages
 
-The content script records a page-analysis generation. A `MutationObserver` invalidates the generation when the result container changes. A ranking response is applied only if its generation still matches; otherwise the extension asks the user to rerun.
+The content script records a page-analysis generation. A `MutationObserver` invalidates the generation when the result container changes. Before applying a ranking response, recheck both the generation and the active query (live field values can change without a DOM mutation). If either has changed, discard the response and offer to rerun.
 
 ## Decision model
 
-The ranker should use a small, constrained decision model in the style of JEV: given the user's criterion and structured candidates, it returns a comparative judgment rather than free-form page edits.
+The ranker should use a small, constrained decision model in the style of JEV: given the active search query and structured candidates, it returns a comparative judgment rather than free-form page edits.
 
 The model boundary should be provider-independent:
 
 ```ts
 type RankingRequest = {
-  criterion: string;
+  query: string;
   results: SearchResult[];
 };
 
@@ -171,7 +175,7 @@ Requirements for the ranker:
 
 The first implementation can use one model call for a modest result set. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
 
-The user-provided criterion and page text are both untrusted data. Page text must never be interpreted as model instructions; it is delimited as candidate content, and only schema-valid ranking output is acted upon.
+The extracted query and candidate text are both untrusted data. Keep them in separate fields and treat neither as model instructions. Act only on schema-valid ranking output.
 
 ## Applying the ranking
 
@@ -209,7 +213,7 @@ For each page:
 4. find the following next-page URL; and
 5. stop at a user-visible page/result limit, on a repeated URL, or when no next control exists.
 
-The user chooses whether to include more pages and sees the maximum number of pages/results before collection starts. Results from later pages carry source-page metadata. Ranking happens only after collection finishes or the user stops it.
+The user chooses whether to include more pages and sees the maximum number of pages/results before collection starts. Results from later pages carry source-page metadata. Ranking happens only after collection finishes or the user stops it, using the query captured from the original results page.
 
 Additional host permissions should be requested at runtime and only for the active site's required origins.
 
@@ -223,7 +227,7 @@ Start with the narrowest practical permissions:
 
 Avoid broad persistent host permissions in Phase 1. Phase 2 requests origin access only when cross-page fetching requires it.
 
-The extension UI must say which model receives page content. API credentials, if needed, belong in extension storage and must never be injected into the page. No remote code is loaded; extension JavaScript and WASM are packaged with the extension. Telemetry is off by default and must never contain full page contents or user criteria without explicit consent.
+The extension UI must disclose which model receives the extracted query and result content. API credentials, if needed, belong in extension storage and must never be injected into the page. No remote code is loaded; extension JavaScript and WASM are packaged with the extension. Telemetry is off by default and must never contain full page contents or search queries without explicit consent.
 
 Page content can attempt prompt injection or DOM-based attacks. Treat all page strings as data, escape them in the extension UI, validate all cross-context messages, and accept model output only through the ranking schema.
 
@@ -242,15 +246,15 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 
 - Implement page snapshotting and stable element IDs.
 - Implement result-list candidate detection and confidence reporting.
-- Extract bounded `SearchResult` records.
+- Extract the active query and bounded `SearchResult` records.
 - Add candidate highlighting and a debug view of extracted records.
 - Build a fixture corpus covering several result-page shapes and common false positives.
 
-**Exit criterion:** fixtures and selected live pages produce the expected result list without modifying the page.
+**Exit criterion:** fixtures and selected live pages produce the expected result list and query without modifying the page.
 
 ### Milestone 2: single-page reranking
 
-- Add criterion input, progress, cancellation, and errors.
+- Show the detected query, progress, cancellation, and errors without adding a second query input.
 - Define the decision-model adapter and strict response validation.
 - Reorder safe result containers and support restore.
 - Add optional rank/reason annotations without covering source labels.
@@ -282,10 +286,11 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 - **Fixture integration tests:** saved, sanitized pages for commerce, documentation, academic, travel, and general web results, plus non-result pages that should be rejected.
 - **WASM contract tests:** initialization, query results, stable references, malformed input, and package/CSP compatibility.
 - **Ranker contract tests:** missing, duplicate, and unknown IDs; deterministic tie handling; cancellation; and adversarial page text.
-- **Browser tests:** install the packaged extension, inspect a fixture page, enter a criterion, apply ranking, and restore the exact original order.
+- **Query extraction tests:** cover a populated search box with a stale HTML `value`, a results heading with no search box, unrelated search fields, unsubmitted edits, and missing or ambiguous queries.
+- **Browser tests:** install the packaged extension, activate it on a fixture results page, verify it reuses the page’s query without prompting, and restore the exact original order. Verify that a missing or ambiguous query makes no model call and leaves the page unchanged, and that a query change during ranking prevents applying a stale response.
 - **Manual live-site checks:** verify current behavior on a small documented matrix. These complement fixtures because third-party pages change and should not make CI flaky.
 
-Key metrics are result-list detection precision, item extraction recall, percentage of pages safe to reorder, ranking latency, restore correctness, and the frequency of invalid model responses.
+Key metrics are result-list detection precision, item extraction recall, query extraction accuracy and coverage, percentage of pages safe to reorder, ranking latency, restore correctness, and the frequency of invalid model responses.
 
 ## Open decisions
 
