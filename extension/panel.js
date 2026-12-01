@@ -1,4 +1,4 @@
-import { requestRecipe } from './model.js';
+import { requestCardSelector } from './model.js';
 
 const form = document.querySelector('#settings');
 const endpoint = document.querySelector('#endpoint');
@@ -24,15 +24,14 @@ async function activeTab() {
 }
 
 function originPattern(value) {
-  const url = new URL(value);
-  return `${url.origin}/*`;
+  return `${new URL(value).origin}/*`;
 }
 
 async function inspect(settings) {
   request?.abort();
   request = new AbortController();
   form.querySelector('button').disabled = true;
-  status.textContent = 'Reading a reduced page snapshot…';
+  status.textContent = 'Reading the page…';
   query.textContent = '';
   matches.replaceChildren();
   let diagnostics = { provider: { endpoint: settings.endpoint, model: settings.model } };
@@ -41,46 +40,32 @@ async function inspect(settings) {
     const initialTab = await activeTab();
     const tabId = initialTab.id;
     await chrome.scripting.executeScript({ target: { tabId }, files: ['model-bridge.js'] });
-    const [{ result: snapshot, documentId }] = await chrome.scripting.executeScript({
+    const [{ result: snapshot }] = await chrome.scripting.executeScript({
       target: { tabId }, func: () => globalThis.rerankerModel.capture(),
     });
-    if (!snapshot || !documentId) throw new Error('Could not capture the active document.');
-    if (snapshot.error) throw new Error(snapshot.error);
-    diagnostics = { ...diagnostics, snapshot: { url: snapshot.url, title: snapshot.title, candidateCount: snapshot.candidates.length, candidates: snapshot.candidates.map(candidate => ({ selector: candidate.selector, itemCount: candidate.itemCount })) } };
+    if (snapshot?.error) throw new Error(snapshot.error);
+    if (!snapshot?.html) throw new Error('Could not capture the active document.');
+    diagnostics.snapshot = { url: snapshot.url, title: snapshot.title, htmlLength: snapshot.html.length };
     showDebug(diagnostics);
-    status.textContent = `Asking ${settings.model} to identify the result list…`;
-    const recipe = await requestRecipe(settings, snapshot, request.signal);
-    diagnostics = { ...diagnostics, recipe };
+
+    status.textContent = `Asking ${settings.model} for the card selector…`;
+    const { cardSelector } = await requestCardSelector(settings, snapshot, request.signal);
+    diagnostics.cardSelector = cardSelector;
     showDebug(diagnostics);
+
     const currentTab = await activeTab();
-    if (currentTab.id !== tabId || currentTab.url !== snapshot.url) {
-      throw new Error(`The active page changed from ${snapshot.url} to ${currentTab.url ?? '(unknown URL)'}. Inspect again.`);
-    }
-    // Dynamic sites can replace the document while the model is responding.
-    // Reinject the fixed extractor and apply the recipe to the current DOM.
+    if (currentTab.id !== tabId || currentTab.url !== snapshot.url) throw new Error('The active page changed. Inspect again.');
     await chrome.scripting.executeScript({ target: { tabId }, files: ['model-bridge.js'] });
     const [{ result: extraction }] = await chrome.scripting.executeScript({
-      target: { tabId }, func: value => globalThis.rerankerModel.extract(value), args: [recipe],
+      target: { tabId }, func: selector => globalThis.rerankerModel.extractCards(selector), args: [cardSelector],
     });
     if (extraction?.error) throw new Error(extraction.error);
-    if (!extraction?.results) throw new Error('The extractor returned no result data.');
-    query.textContent = extraction.query ? `Detected query: ${extraction.query}` : 'No query detected.';
-    for (const result of extraction.results) {
-      const item = document.createElement('li');
-      const link = document.createElement('a');
-      link.href = result.url;
-      link.textContent = result.title;
-      link.target = '_blank';
-      item.append(link);
-      if (result.snippet) item.append(document.createTextNode(` — ${result.snippet}`));
-      matches.append(item);
-    }
-    diagnostics = { ...diagnostics, extraction: { query: extraction.query, resultCount: extraction.results.length } };
-    showDebug(diagnostics);
-    status.textContent = `Extracted ${extraction.results.length} results using a validated model recipe.`;
+    diagnostics.extraction = extraction;
+    showDebug(diagnostics, true);
+    status.textContent = `Selector matched ${extraction.count} cards. Card text is in Debug information.`;
   } catch (error) {
     const message = error?.message ?? String(error);
-    diagnostics = { ...diagnostics, error: message };
+    diagnostics.error = message;
     showDebug(diagnostics, true);
     console.error('oi-kit reranker inspection failed', error, diagnostics);
     status.textContent = error?.name === 'AbortError' ? 'Inspection cancelled.' : `Inspection failed: ${message}`;
@@ -93,8 +78,7 @@ form.addEventListener('submit', async event => {
   event.preventDefault();
   const settings = { endpoint: endpoint.value.trim(), model: model.value.trim(), apiKey: apiKey.value };
   try {
-    const origins = [originPattern(settings.endpoint)];
-    if (!await chrome.permissions.request({ origins })) throw new Error('Provider access was not granted.');
+    if (!await chrome.permissions.request({ origins: [originPattern(settings.endpoint)] })) throw new Error('Provider access was not granted.');
     await chrome.storage.local.set({ provider: settings });
     await inspect(settings);
   } catch (error) {
