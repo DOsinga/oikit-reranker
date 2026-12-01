@@ -28,7 +28,7 @@ Phase 2 expands the candidate set by finding and following the page's “next”
 ### Phase 1 flow
 
 1. The user opens a page containing search results and activates the extension.
-2. The extension inspects the page.
+2. The extension begins inspecting the page while the side panel asks for the criterion.
 3. If no plausible result list is found, it reports that it could not identify search results and leaves the page unchanged.
 4. If multiple plausible lists are found, the extension highlights the best candidate and lets the user confirm it. A later version may allow selecting another candidate.
 5. The extension asks for a criterion, for example:
@@ -59,9 +59,9 @@ The extension uses Chrome Manifest V3 and has four main parts.
 
 ### Extension UI
 
-A side panel is preferable to a small popup because it can hold the criterion, detection status, progress, explanations, and restore controls while the page stays visible. A popup is acceptable for an initial spike.
+The side panel is the required extension surface. It holds the criterion, detection status, progress, explanations, restore controls, and the extension-owned combined-results view needed in Phase 2. Asking for the criterion can proceed in parallel with page detection.
 
-The UI owns the user-visible workflow but does not directly manipulate the page. It sends typed messages to the content script and background service worker.
+The side panel owns the user-visible workflow and model calls while it is open, but does not directly manipulate the page. It sends typed messages to the content script. Model requests are cancelled if the panel closes; Phase 1 does not promise that an interrupted ranking job can resume.
 
 ### Content script
 
@@ -71,8 +71,9 @@ The content script is the bridge to the current page. It:
 - maps oi-kit references back to live DOM elements;
 - visually highlights candidate result containers;
 - extracts structured result data;
-- applies the chosen order; and
-- restores the original order.
+- applies the chosen order;
+- restores the original order; and
+- fetches and parses same-origin pagination URLs in Phase 2.
 
 It should keep stable runtime IDs for candidate elements rather than passing DOM nodes across extension boundaries.
 
@@ -84,7 +85,7 @@ Its responsibilities are page querying and structural interpretation, not final 
 
 ### Background service worker
 
-The service worker coordinates work that should outlive the extension UI, including calls to the decision model, settings, and cancellation. It should not be treated as continuously alive; all jobs must be reconstructible from messages and persisted state.
+The service worker handles extension lifecycle work and settings that do not belong to a tab. Ranking calls run in the open side panel, so Phase 1 does not depend on a long-lived worker or reconstructible jobs. If a later product requirement allows ranking to continue after the panel closes, persisted resumable jobs should be designed then.
 
 ## Page analysis
 
@@ -133,13 +134,19 @@ type ResultDomRef = {
 };
 ```
 
+### Reusable result-list shape
+
+Detection must produce a serializable `ResultListShape`, not only references into the live DOM. The shape describes how to relocate the list, enumerate item roots, and extract each supported field relative to an item root. It must avoid transient runtime IDs and be applicable to both the live document and an inert document created by `DOMParser`. The exact locator and extraction-rule format is an oi-kit API decision for Milestone 0.
+
+Applying a saved shape to another page must be validated: item count, field coverage, and structural similarity must meet thresholds before the page is accepted as part of the same result sequence. A shape mismatch stops collection rather than falling back to broad text extraction.
+
 ### Handling dynamic pages
 
-The content script records a page-analysis generation. A `MutationObserver` invalidates the generation when the result container changes. A ranking response is applied only if its generation still matches; otherwise the extension asks the user to rerun.
+The content script records a page-analysis generation. A `MutationObserver` invalidates the generation when the site changes the result container. It must not observe extension-authored reordering as a site mutation: disconnect it around a synchronous reorder, then reconnect and establish the new baseline. After application, observe whether the site rerenders or restores its own order; if it does, restore safely where possible and switch to the side-panel results view. A ranking response is applied only if its generation still matches; otherwise the extension asks the user to rerun.
 
 ## Decision model
 
-The ranker should use a small, constrained decision model in the style of JEV: given the user's criterion and structured candidates, it returns a comparative judgment rather than free-form page edits.
+In this document, “JEV-style” means a small, constrained decision model that returns structured comparative judgments instead of generating free-form page edits. Given the user's criterion and structured candidates, the ranker returns one validated ordering.
 
 The model boundary should be provider-independent:
 
@@ -163,7 +170,7 @@ Requirements for the ranker:
 
 - every input ID appears exactly once in `order`;
 - no unknown IDs appear;
-- ties are broken by original order;
+- `order` is the sole source of truth for placement; optional scores are display-only and cannot override it;
 - invalid output is rejected rather than partially applied;
 - requests can be cancelled;
 - the number and size of candidates are bounded; and
@@ -171,15 +178,17 @@ Requirements for the ranker:
 
 The first implementation can use one model call for a modest result set. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
 
-The user-provided criterion and page text are both untrusted data. Page text must never be interpreted as model instructions; it is delimited as candidate content, and only schema-valid ranking output is acted upon.
+The user-provided criterion is intentional user input. Page text is untrusted candidate data and must never be interpreted as model instructions; it is delimited as candidate content, and only schema-valid ranking output is acted upon.
 
 ## Applying the ranking
 
-For ordinary lists, reorder the existing top-level result elements within their current parent rather than cloning or rebuilding them. This preserves event handlers more reliably and avoids duplicating IDs. Before moving anything, record the original parent and sibling order.
+The side panel always supports an extension-owned ranked-results view. In-page reordering is an enhancement used only when its safety checks pass.
 
-Some sites use virtualized lists, CSS grid placement, multiple interleaved containers, or framework-managed DOM. For those pages, direct reordering may be unsafe. The initial implementation should refuse to mutate when it cannot identify one stable parent containing all result items. A later fallback can render a separate extension-owned results view in the side panel.
+For an ordinary static list, reorder the existing top-level result elements within their current parent rather than cloning or rebuilding them. Record the original parent and complete sibling order first. Treat non-result children—ads, sponsored results, headers, and separators—as fixed slots, and place ranked result nodes only into the slots originally occupied by results. Sponsored items included in scoring remain visibly labeled.
 
-Ads, sponsored results, headers, separators, and other non-result nodes must not be silently mixed into the ranking. Initially, leave them anchored and reorder only a contiguous set of detected organic results. Any sponsored items included in scoring must remain visibly labeled.
+A shared stable parent is necessary but not sufficient: virtualized or framework-managed DOM may still own those nodes and break after moves. Prefer the side-panel view when ownership is uncertain. CSS `order` may be tested for flex or grid containers because it avoids moving nodes, but it must not be used when the visual order would diverge from keyboard or assistive-technology reading order; that accessibility cost makes it an optimization, not the default. After either strategy, watch for the site restoring its order and fall back to the side panel rather than fighting repeated rerenders.
+
+Phase 2 never imports fetched result nodes into the live page. Parsed nodes lack page event handlers and may contain unresolved relative URLs or lazy-loaded assets. Combined multi-page rankings are therefore rendered in the required side-panel view from structured `SearchResult` data, with normalized absolute links and explicit source-page provenance.
 
 ## Phase 2: collect additional pages
 
@@ -199,7 +208,9 @@ Infinite-scroll and “load more” controls are separate behaviors and should n
 
 ### Fetching and extraction
 
-Prefer fetching the next URL without navigating the visible tab, then parse and analyze it in an extension-controlled offscreen document or equivalent isolated context. This avoids destroying the user's current page. If the site cannot be fetched because of permissions, authentication, client rendering, or anti-bot behavior, stop and explain why; do not silently automate clicks in the user's tab.
+Fetch each same-origin next URL from the content script without navigating the visible tab. This uses the page's normal credentials and does not require an extra host permission. Parse the returned HTML with `DOMParser`; scripts in the parsed document do not execute. Resolve extracted links and assets against the fetched page URL before producing structured results.
+
+Client-rendered result pages whose initial HTML does not contain the results are an expected unsupported case for conventional pagination, as are anti-bot responses and shape mismatches. Stop and explain the limitation; do not silently click controls in the user's tab. Cross-origin next links are out of scope initially and may later use a narrow runtime host permission.
 
 For each page:
 
@@ -211,7 +222,7 @@ For each page:
 
 The user chooses whether to include more pages and sees the maximum number of pages/results before collection starts. Results from later pages carry source-page metadata. Ranking happens only after collection finishes or the user stops it.
 
-Additional host permissions should be requested at runtime and only for the active site's required origins.
+If cross-origin pagination is added later, request additional host permissions at runtime and only for the required destination origins.
 
 ## Permissions, privacy, and security
 
@@ -219,9 +230,9 @@ Start with the narrowest practical permissions:
 
 - `activeTab` and `scripting` for explicit page access;
 - `storage` for settings and opt-in history; and
-- `sidePanel` if the side-panel UI is used.
+- `sidePanel` for the required side-panel UI.
 
-Avoid broad persistent host permissions in Phase 1. Phase 2 requests origin access only when cross-page fetching requires it.
+Avoid broad persistent host permissions. Same-origin Phase 2 fetching from the content script requires no additional host permission; any later cross-origin support requests access only when needed.
 
 The extension UI must say which model receives page content. API credentials, if needed, belong in extension storage and must never be injected into the page. No remote code is loaded; extension JavaScript and WASM are packaged with the extension. Telemetry is off by default and must never contain full page contents or user criteria without explicit consent.
 
@@ -234,9 +245,11 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 - Compile oi-kit to WASM and load it under Manifest V3 CSP restrictions.
 - Define the smallest page representation oi-kit needs and confirm element-reference round trips.
 - Test on one static results page and one client-rendered page.
-- Choose the initial extension surface: side panel or popup.
+- Confirm the required side panel opens from an action click and verify `activeTab` access both then and after in-page SPA navigation.
+- Define and validate a serializable `ResultListShape` against live and `DOMParser` documents.
+- Choose where the initial model runs and how it is supplied. The default architecture runs calls in the open side panel; decide in this milestone whether the model is packaged locally, hosted, or user-configured, because latency, limits, disclosure, and credential storage depend on it.
 
-**Exit criterion:** a packaged development extension can invoke oi-kit on the active tab and return a referenced DOM element.
+**Exit criterion:** a packaged development extension can invoke oi-kit on the active tab, return a referenced DOM element, reapply a result-list shape to parsed HTML, retain the required access through the tested side-panel/SPA lifecycle, and has a documented model-location decision.
 
 ### Milestone 1: detection and extraction
 
@@ -252,7 +265,7 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 
 - Add criterion input, progress, cancellation, and errors.
 - Define the decision-model adapter and strict response validation.
-- Reorder safe result containers and support restore.
+- Render ranked results in the side panel; reorder safe result containers into fixed result slots and support exact restore.
 - Add optional rank/reason annotations without covering source labels.
 - Handle page mutation and stale ranking responses.
 
@@ -270,9 +283,9 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 ### Milestone 4: multi-page results
 
 - Detect conventional next-page controls.
-- Request narrow runtime permissions and fetch subsequent pages safely.
+- Fetch same-origin subsequent pages from the content script; request narrow runtime permission only if cross-origin pagination is later supported.
 - Extract, deduplicate, bound, and merge candidates.
-- Show collection progress and source-page provenance.
+- Show the combined ranking in the side panel with collection progress and source-page provenance.
 - Evaluate whether infinite scroll and “load more” need a distinct later phase.
 
 **Exit criterion:** the extension can collect a bounded number of conventional paginated result pages and rerank the combined set without navigating the active tab.
@@ -281,7 +294,7 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 
 - **Fixture integration tests:** saved, sanitized pages for commerce, documentation, academic, travel, and general web results, plus non-result pages that should be rejected.
 - **WASM contract tests:** initialization, query results, stable references, malformed input, and package/CSP compatibility.
-- **Ranker contract tests:** missing, duplicate, and unknown IDs; deterministic tie handling; cancellation; and adversarial page text.
+- **Ranker contract tests:** missing, duplicate, and unknown IDs; order/score disagreement; cancellation; and adversarial page text.
 - **Browser tests:** install the packaged extension, inspect a fixture page, enter a criterion, apply ranking, and restore the exact original order.
 - **Manual live-site checks:** verify current behavior on a small documented matrix. These complement fixtures because third-party pages change and should not make CI flaky.
 
@@ -290,8 +303,6 @@ Key metrics are result-list detection precision, item extraction recall, percent
 ## Open decisions
 
 1. What exact oi-kit WASM API and page representation should the extension use?
-2. Where will the JEV-like model run: locally, through a hosted service, or through a user-configured provider?
-3. Should explanations be shown by default, given their extra latency and the risk of overstating model confidence?
-4. What candidate and content-size limits provide acceptable quality and latency?
-5. For unsafe-to-mutate pages, should Phase 1 fail clearly or include a side-panel-only ranked view?
-6. Which sites and page types form the acceptance-test matrix?
+2. Should explanations be shown by default, given their extra latency and the risk of overstating model confidence?
+3. What candidate and content-size limits provide acceptable quality and latency?
+4. Which sites and page types form the acceptance-test matrix?
