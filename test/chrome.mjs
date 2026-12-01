@@ -100,7 +100,7 @@ try {
     const { targetInfos } = await cdp('Target.getTargets');
     return targetInfos.find(info => info.url === `chrome-extension://${extensionId}/panel.html`);
   });
-  const panel = await attach(panelTarget.targetId);
+  let panel = await attach(panelTarget.targetId);
   const text = selector => `document.querySelector(${JSON.stringify(selector)})?.textContent`;
   const click = selector => `document.querySelector(${JSON.stringify(selector)}).click()`;
   const extract = async () => evaluate(panel, `(async () => {
@@ -127,7 +127,20 @@ try {
   assert.deepEqual(extraction.texts, ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
 
   await cdp('Page.navigate', { url: `${base}/test/spa.html` }, page);
+  await until('panel disabled after navigation', async () => {
+    return evaluate(worker, `(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      return (await chrome.sidePanel.getOptions({ tabId: tab.id })).enabled === false;
+    })()`);
+  });
   await until('client-rendered fixture', async () => await evaluate(page, text('li')) === 'Apple');
+
+  await cdp('Extensions.triggerAction', { id: extensionId, targetId: tabTarget.targetId });
+  const reopenedPanelTarget = await until('toolbar action to reopen the panel for the new page', async () => {
+    const { targetInfos } = await cdp('Target.getTargets');
+    return targetInfos.find(info => info.url === `chrome-extension://${extensionId}/panel.html`);
+  });
+  panel = await attach(reopenedPanelTarget.targetId);
   extraction = await extract();
   assert.deepEqual(extraction.texts, ['Apple', 'Pear', 'Plum']);
   await evaluate(page, click('button'));
