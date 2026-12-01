@@ -22,6 +22,11 @@ export function parseCardSelectorResponse(payload) {
   }
 }
 
+export function providerError(status, body) {
+  const detail = body.trim();
+  return new Error(`Provider request failed (${status})${detail ? `: ${detail}` : '.'}`);
+}
+
 export async function requestCardSelector(settings, snapshot, signal) {
   const endpoint = new URL(settings.endpoint);
   if (endpoint.protocol !== 'https:' && endpoint.hostname !== '127.0.0.1' && endpoint.hostname !== 'localhost') {
@@ -50,6 +55,6 @@ export async function requestCardSelector(settings, snapshot, signal) {
       ],
     }),
   });
-  if (!response.ok) throw new Error(`Provider request failed (${response.status}).`);
+  if (!response.ok) throw providerError(response.status, await response.text());
   return parseCardSelectorResponse(await response.json());
 }
