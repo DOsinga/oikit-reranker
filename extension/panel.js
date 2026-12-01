@@ -46,7 +46,7 @@ async function inspect(settings) {
     });
     if (!snapshot || !documentId) throw new Error('Could not capture the active document.');
     if (snapshot.error) throw new Error(snapshot.error);
-    diagnostics = { ...diagnostics, snapshot: { url: snapshot.url, title: snapshot.title, candidateCount: snapshot.candidates.length, candidates: snapshot.candidates.map(candidate => ({ selector: candidate.selector, itemCount: candidate.itemCount })) } };
+    diagnostics = { ...diagnostics, snapshot: { url: snapshot.url, title: snapshot.title, candidateCount: snapshot.candidates.length, candidates: snapshot.candidates.map(candidate => ({ selector: candidate.selector, itemSelector: candidate.itemSelector, itemCount: candidate.itemCount })) } };
     showDebug(diagnostics);
     status.textContent = `Asking ${settings.model} to identify the result list…`;
     const recipe = await requestRecipe(settings, snapshot, request.signal);
