@@ -63,7 +63,7 @@ struct Extraction {
 #[derive(Serialize)]
 struct Ranking {
     extraction: Extraction,
-    order: Option<Vec<u32>>,
+    order: Vec<u32>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -355,10 +355,8 @@ async fn rank_page(session: &mut Session) -> Result<Ranking> {
     append_step(&machine, session, &emit).await?;
     let extraction = session.current_extraction()?;
     if extraction.query.is_none() {
-        return Ok(Ranking {
-            extraction,
-            order: None,
-        });
+        let order = extraction.results.iter().map(|card| card.id).collect();
+        return Ok(Ranking { extraction, order });
     }
 
     append_step(&machine, session, &emit).await?;
@@ -368,10 +366,7 @@ async fn rank_page(session: &mut Session) -> Result<Ranking> {
     // Re-read the live page with the same tool before returning an order.
     let current = reread(&machine, session, &emit, "verify-extraction", &selector).await?;
     require_current(&extraction, &current)?;
-    Ok(Ranking {
-        extraction,
-        order: Some(order),
-    })
+    Ok(Ranking { extraction, order })
 }
 
 async fn reread(
@@ -394,8 +389,8 @@ async fn refine(session: &mut Session) -> Result<RefinementReply> {
         .refinement
         .as_ref()
         .context("Missing chat context")?;
-    if context.message.trim().is_empty() || context.extraction.query.is_none() {
-        bail!("Refinement needs a message and a ranked search query.");
+    if context.message.trim().is_empty() {
+        bail!("Refinement needs a message.");
     }
     validate_order(&context.order, &context.extraction)?;
     let selector = context.selector.clone();

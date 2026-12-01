@@ -47,7 +47,7 @@ assert.deepEqual(JSON.parse(await rerank_page({
   ...host,
   extractCards: async () => JSON.stringify(noQuery),
   rankCards: async () => assert.fail('ranking should not run without a query'),
-})), { extraction: noQuery, order: null });
+})), { extraction: noQuery, order: [1, 2] });
 const timeout = new DOMException('timed out', 'TimeoutError');
 await assert.rejects(() => rerank_page({
   ...host,
@@ -94,4 +94,13 @@ await assert.rejects(() => runRefinement({
   extractCards: async () => JSON.stringify({ ...cards, query: 'new search' }),
   refineCards: async () => assert.fail('must not contact the model when the source already changed'),
 }), /query or results changed/);
+assert.deepEqual(JSON.parse(await refine_page({
+  extractCards: async () => JSON.stringify(noQuery),
+  async refineCards(input) {
+    assert.equal(JSON.parse(input).extraction.query, null);
+    return '{"reply":"Cedar is now first.","order":[2,1]}';
+  },
+}, JSON.stringify({ ...conversation, extraction: noQuery, order: [1, 2], history: [], message: 'Prefer Cedar' }))), {
+  reply: 'Cedar is now first.', order: [2, 1],
+});
 console.log('WASM refinement: chat context and pre/post page checks; answer-only and valid rankings accepted, malformed replies rejected.');

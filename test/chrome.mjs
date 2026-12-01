@@ -313,10 +313,25 @@ try {
   extraction = await extract();
   assert.deepEqual(cardTexts(extraction), ['Apple', 'Pear', 'Plum']);
   assert.equal(extraction.query, null);
-  const beforeMissing = rankingRequests.length;
-  await submitRank();
-  await until('no query message', async () => (await panelStatus()).includes('single search query'));
-  assert.equal(rankingRequests.length, beforeMissing);
+  const expectRefinementWithoutQuery = async () => {
+    const beforeRanking = rankingRequests.length;
+    const beforeInspection = providerRequests;
+    await submitRank();
+    await until('chat to be ready without a query', async () => providerRequests > beforeInspection
+      && (await panelStatus()).includes('No clear search query'));
+    assert.equal(await evaluate(panel, `document.querySelector('#refinement').hidden`), false);
+    assert.deepEqual(await ranked(), ['Apple', 'Pear', 'Plum']);
+    assert.deepEqual(await transcript(), []);
+    assert.equal(rankingRequests.length, beforeRanking);
+    chatReply = { reply: 'Pear is now first.', order: [2, 1, 3] };
+    await sendChat('Prefer pear.');
+    await until('a refined ranking from the chat message', async () => (await chatStatus()).startsWith('Ranking updated'));
+    assert.deepEqual(chatRequests.at(-1).data, { ...extraction, order: [1, 2, 3] });
+    assert.deepEqual(chatRequests.at(-1).turns, [{ role: 'user', content: 'Prefer pear.' }]);
+    assert.deepEqual(await ranked(), ['Pear', 'Apple', 'Plum']);
+    assert.deepEqual(cardTexts(await extract()), ['Apple', 'Pear', 'Plum']);
+  };
+  await expectRefinementWithoutQuery();
   await evaluate(page, `
     document.querySelector('main').insertAdjacentHTML('afterbegin', '<input type="search" value="stale"><input type="search" hidden value="ignore">');
     document.querySelector('input[type=search]').value = 'fruit';
@@ -324,6 +339,7 @@ try {
   assert.equal((await extract()).query, 'fruit');
   await evaluate(page, `document.querySelector('main').insertAdjacentHTML('afterbegin', '<input type="search" value="vegetables">')`);
   assert.equal((await extract()).query, null);
+  await expectRefinementWithoutQuery();
   await evaluate(page, click('button'));
   assert.equal(await evaluate(page, text('li')), 'Blueberry');
   await waitForPanelDisabled();
@@ -331,7 +347,7 @@ try {
   panel = await openPanel();
   extraction = await extract();
   assert.deepEqual(cardTexts(extraction), ['Blueberry', 'Raspberry', 'Strawberry']);
-  console.log('Chrome: panel loaded oi-kit/WASM and displayed an initial ranking and multi-turn refinements, rejected invalid/stale rankings, supported cancellation, skipped ranking without a query, and reopened after navigation.');
+  console.log('Chrome: panel loaded oi-kit/WASM and displayed an initial ranking and multi-turn refinements, rejected invalid/stale rankings, supported cancellation, enabled chat without a clear query, and reopened after navigation.');
 } finally {
   chrome.kill();
   await exited;

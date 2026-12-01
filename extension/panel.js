@@ -139,10 +139,6 @@ async function inspect(settings, signal) {
       },
     });
     const { extraction, order } = JSON.parse(outcome);
-    if (!order) {
-      status.textContent = 'Could not identify a single search query. Results were not ranked.';
-      return;
-    }
     await ensureActivePage(tabId, snapshot.url);
     signal.throwIfAborted();
 
@@ -151,7 +147,9 @@ async function inspect(settings, signal) {
     refinement.hidden = false;
     diagnostics.order = order;
     showDebug(diagnostics);
-    status.textContent = `Ranked ${order.length} results. The source page is unchanged.`;
+    status.textContent = extraction.query
+      ? `Ranked ${order.length} results. The source page is unchanged.`
+      : 'No clear search query detected. Tell the assistant what to prioritize.';
   } catch (error) {
     const message = error?.message ?? String(error);
     diagnostics.error = message;
