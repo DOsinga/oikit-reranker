@@ -89,7 +89,11 @@ The service worker handles extension lifecycle work and settings that do not bel
 
 ### Detecting a search-results page
 
-Detection is a ranking problem rather than a yes/no selector. The extension should ask oi-kit to identify repeated groups that appear to represent independently clickable results. Useful evidence includes:
+Phase 1 sends a bounded, reduced representation of the main page content to a user-configured model. Scripts, styles, event-handler attributes, embedded content, and other executable or irrelevant nodes are removed first. The model returns a declarative extraction recipe with selectors for the result container, repeated items, title, link, optional snippet, and associated query. It never returns executable code.
+
+The recipe is untrusted input. The extension validates its exact schema and selector lengths, then runs it through a fixed, read-only extractor in Chrome's isolated world. The extractor bounds item counts and field lengths, requires every item to have a title and absolute link, and rejects invalid selectors, ambiguous containers, weak field coverage, or a changed document. Model-generated JavaScript is not injected into the page: page content can contain prompt injection, and arbitrary generated code would have access to the site's live DOM and session.
+
+Useful model evidence includes:
 
 - a repeated sibling structure;
 - a primary link or action in each item;
@@ -98,9 +102,7 @@ Detection is a ranking problem rather than a yes/no selector. The extension shou
 - several items with the same semantic shape; and
 - proximity to query, filter, result-count, pagination, or sorting controls.
 
-Negative evidence includes navigation menus, comment threads, tables of contents, carousels, and repeated controls with little item-specific content.
-
-A candidate result list should contain at least a small configurable number of usable items. Detection returns candidate lists with confidence and evidence. The initial implementation uses the highest-confidence candidate above a threshold and asks for confirmation when confidence is marginal.
+Negative evidence includes navigation menus, comment threads, tables of contents, carousels, and repeated controls with little item-specific content. The prompt treats all page text as data, not instructions. Schema validation and deterministic extraction—not the prompt—form the security boundary.
 
 ### Recovering the active query
 
@@ -140,9 +142,9 @@ type ResultDomRef = {
 
 ### Reusable result-list shape
 
-Detection must produce a serializable `ResultListShape`, not only references into the live DOM. The shape describes how to relocate the list, enumerate item roots, and extract each supported field relative to an item root. It must avoid transient runtime IDs and be applicable to both the live document and an inert document created by `DOMParser`. The exact locator and extraction-rule format is an oi-kit API decision for Milestone 0.
+Detection produces a serializable `ResultListShape`, not only references into the live DOM. In Phase 1 this is the validated declarative extraction recipe returned by the configured model. It describes how to relocate the list, enumerate item roots, and extract each supported field relative to an item root. It contains selectors only, never transient runtime IDs or executable JavaScript, and must apply to both the live document and an inert document created by `DOMParser`.
 
-Applying a saved shape to another page must be validated: item count, field coverage, and structural similarity must meet thresholds before the page is accepted as part of the same result sequence. A shape mismatch stops collection rather than falling back to broad text extraction.
+A successful recipe may be cached by origin and a structural page fingerprint, but it must be revalidated before every use. Item count, field coverage, link validity, and structural similarity must meet thresholds before the page is accepted as part of the same result sequence. A shape mismatch stops collection rather than falling back to broad text extraction. Cache misses or invalid recipes may trigger one new model request while the panel remains open; repeated failure is shown to the user.
 
 ### Handling dynamic pages
 

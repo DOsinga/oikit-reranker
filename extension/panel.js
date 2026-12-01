@@ -1,93 +1,111 @@
-import init, { query_results } from './wasm/oikit.js';
+import { requestRecipe } from './model.js';
 
-const inspect = document.querySelector('#inspect');
-const replay = document.querySelector('#replay');
+const form = document.querySelector('#settings');
+const endpoint = document.querySelector('#endpoint');
+const model = document.querySelector('#model');
+const apiKey = document.querySelector('#api-key');
 const status = document.querySelector('#status');
+const query = document.querySelector('#query');
 const matches = document.querySelector('#matches');
-const replayStatus = document.querySelector('#replay-status');
-let ready, shape;
+const debugDetails = document.querySelector('#debug-details');
+const debug = document.querySelector('#debug');
+let request;
 
-async function query(lists, replayTag = null) {
-  ready ??= init().catch(error => { ready = undefined; throw error; });
-  await ready;
-  const match = JSON.parse(await query_results(JSON.stringify({ lists, replay: replayTag })));
-  if (match === null) return null;
-  if (!['ol', 'ul'].includes(match.shape) || !Array.isArray(match.item_ids) ||
-      match.item_ids.length < 3 || match.item_ids.length > 100 ||
-      new Set(match.item_ids).size !== match.item_ids.length ||
-      match.item_ids.some(id => !Number.isSafeInteger(id) || id < 1)) {
-    throw new Error('Invalid oi-kit tool output.');
-  }
-  return match;
+function showDebug(value, open = false) {
+  debug.textContent = JSON.stringify(value, null, 2);
+  debugDetails.open = open;
+  console.debug('oi-kit reranker', value);
 }
 
 async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id == null) throw new Error('No active tab.');
-  return tab.id;
+  return tab;
 }
 
-async function runInspection() {
-  inspect.disabled = replay.disabled = true;
-  shape = undefined;
+function originPattern(value) {
+  const url = new URL(value);
+  return `${url.origin}/*`;
+}
+
+async function inspect(settings) {
+  request?.abort();
+  request = new AbortController();
+  form.querySelector('button').disabled = true;
+  status.textContent = 'Reading a reduced page snapshot…';
+  query.textContent = '';
   matches.replaceChildren();
-  replayStatus.textContent = '';
-  status.textContent = 'Inspecting…';
+  let diagnostics = { provider: { endpoint: settings.endpoint, model: settings.model } };
+  showDebug(diagnostics);
   try {
-    const id = await activeTab();
-    const target = { tabId: id };
-    await chrome.scripting.executeScript({ target, files: ['snapshot.js', 'bridge.js'] });
+    const initialTab = await activeTab();
+    const tabId = initialTab.id;
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['model-bridge.js'] });
     const [{ result: snapshot, documentId }] = await chrome.scripting.executeScript({
-      target, func: () => globalThis.rerankerSpike.capture(),
+      target: { tabId }, func: () => globalThis.rerankerModel.capture(),
     });
-    if (!snapshot?.token || !Array.isArray(snapshot.lists) || !documentId) {
-      throw new Error('Could not capture the active document.');
+    if (!snapshot || !documentId) throw new Error('Could not capture the active document.');
+    diagnostics = { ...diagnostics, snapshot: { url: snapshot.url, title: snapshot.title, htmlLength: snapshot.html.length, truncated: snapshot.truncated } };
+    showDebug(diagnostics);
+    status.textContent = `Asking ${settings.model} to identify the result list…`;
+    const recipe = await requestRecipe(settings, snapshot, request.signal);
+    diagnostics = { ...diagnostics, recipe };
+    showDebug(diagnostics);
+    const currentTab = await activeTab();
+    if (currentTab.id !== tabId || currentTab.url !== snapshot.url) {
+      throw new Error(`The active page changed from ${snapshot.url} to ${currentTab.url ?? '(unknown URL)'}. Inspect again.`);
     }
-    const match = await query(snapshot.lists);
-    if (!match) {
-      status.textContent = 'No unique result list matched the spike rule.';
-      return;
-    }
-    const [{ result: titles }] = await chrome.scripting.executeScript({
-      target: { tabId: id, documentIds: [documentId] },
-      func: (token, ids) => globalThis.rerankerSpike?.resolve(token, ids),
-      args: [snapshot.token, match.item_ids],
+    // Dynamic sites can replace the document while the model is responding.
+    // Reinject the fixed extractor and apply the recipe to the current DOM.
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['model-bridge.js'] });
+    const [{ result: extraction }] = await chrome.scripting.executeScript({
+      target: { tabId }, func: value => globalThis.rerankerModel.extract(value), args: [recipe],
     });
-    if (id !== await activeTab() || !Array.isArray(titles) ||
-        titles.length !== match.item_ids.length || titles.some(title => typeof title !== 'string')) {
-      throw new Error('The source page changed. Inspect again.');
+    if (!extraction?.results) throw new Error('The extractor returned no result data.');
+    query.textContent = extraction.query ? `Detected query: ${extraction.query}` : 'No query detected.';
+    for (const result of extraction.results) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = result.url;
+      link.textContent = result.title;
+      link.target = '_blank';
+      item.append(link);
+      if (result.snippet) item.append(document.createTextNode(` — ${result.snippet}`));
+      matches.append(item);
     }
-    for (const title of titles) {
-      const entry = document.createElement('li');
-      entry.textContent = title || '(Untitled)';
-      matches.append(entry);
-    }
-    shape = match.shape;
-    status.textContent = `Resolved ${titles.length} live DOM references through oi-kit.`;
+    diagnostics = { ...diagnostics, extraction: { query: extraction.query, resultCount: extraction.results.length } };
+    showDebug(diagnostics);
+    status.textContent = `Extracted ${extraction.results.length} results using a validated model recipe.`;
   } catch (error) {
-    status.textContent = `Inspection failed: ${error?.message ?? error}`;
+    const message = error?.message ?? String(error);
+    diagnostics = { ...diagnostics, error: message };
+    showDebug(diagnostics, true);
+    console.error('oi-kit reranker inspection failed', error, diagnostics);
+    status.textContent = error?.name === 'AbortError' ? 'Inspection cancelled.' : `Inspection failed: ${message}`;
   } finally {
-    inspect.disabled = false;
-    replay.disabled = shape === undefined;
+    form.querySelector('button').disabled = false;
   }
 }
 
-inspect.addEventListener('click', runInspection);
-replay.addEventListener('click', async () => {
-  inspect.disabled = replay.disabled = true;
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const settings = { endpoint: endpoint.value.trim(), model: model.value.trim(), apiKey: apiKey.value };
   try {
-    const response = await fetch(chrome.runtime.getURL('sample.html'));
-    if (!response.ok) throw new Error('Missing packaged replay fixture.');
-    const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
-    // Round-trip the portable tag, not the first document's element IDs.
-    const match = await query(snapshotResultLists(doc).lists, shape);
-    replayStatus.textContent = match
-      ? `Replayed ${shape} shape on parsed HTML: ${match.item_ids.length} results.`
-      : `No unique ${shape} match in parsed HTML.`;
+    const origins = [originPattern(settings.endpoint)];
+    if (!await chrome.permissions.request({ origins })) throw new Error('Provider access was not granted.');
+    await chrome.storage.local.set({ provider: settings });
+    await inspect(settings);
   } catch (error) {
-    replayStatus.textContent = `Replay failed: ${error?.message ?? error}`;
-  } finally {
-    inspect.disabled = replay.disabled = false;
+    status.textContent = `Configuration failed: ${error?.message ?? error}`;
   }
 });
-void runInspection();
+
+const { provider } = await chrome.storage.local.get('provider');
+if (provider) {
+  endpoint.value = provider.endpoint ?? '';
+  model.value = provider.model ?? '';
+  apiKey.value = provider.apiKey ?? '';
+} else {
+  endpoint.value = 'https://openrouter.ai/api/v1/chat/completions';
+  model.value = 'openai/gpt-6-luna';
+}
