@@ -57,6 +57,12 @@ async function extractCards({ target, url }, selector, signal) {
   return result;
 }
 
+function sameOrder(left, right) {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
+const repairNotice = 'The model returned an imperfect ranking; any omitted results were added at the end in page order.';
+
 function renderRanking(extraction, order) {
   const byId = new Map(extraction.results.map(result => [result.id, result.text]));
   const ranked = document.createDocumentFragment();
@@ -137,18 +143,25 @@ async function inspect(settings, signal) {
         return JSON.stringify(result);
       },
     }, JSON.stringify(snapshot));
-    const { extraction, order } = JSON.parse(outcome);
+    const { extraction, order, repaired } = JSON.parse(outcome);
     signal.throwIfAborted();
 
     renderRanking(extraction, order);
-    rankedSearch = { settings, source, extraction, session };
+    rankedSearch = { settings, source, extraction, session, order };
     session = undefined;
     refinement.hidden = false;
     diagnostics.order = order;
+    diagnostics.repaired = repaired;
     showDebug(diagnostics);
-    status.textContent = extraction.query
-      ? `Ranked ${order.length} results. The source page is unchanged.`
-      : 'No clear search query detected. Tell the assistant what to prioritize.';
+    if (!extraction.query) {
+      status.textContent = 'No clear search query detected. Tell the assistant what to prioritize.';
+    } else {
+      const pageOrder = extraction.results.map(result => result.id);
+      const summary = sameOrder(order, pageOrder)
+        ? `Order unchanged for ${order.length} results.`
+        : `Ranked ${order.length} results. The source page is unchanged.`;
+      status.textContent = repaired ? `${summary} ${repairNotice}` : summary;
+    }
   } catch (error) {
     const message = error?.message ?? String(error);
     diagnostics.error = message;
@@ -180,13 +193,18 @@ chatForm.addEventListener('submit', async event => {
         return complete(settings, body, modelSignal(signal));
       },
     }, message);
-    const { reply, order } = JSON.parse(outcome);
+    const { reply, order, repaired } = JSON.parse(outcome);
     signal.throwIfAborted();
-    if (order) renderRanking(extraction, order);
+    const changed = order && !sameOrder(order, rankedSearch.order);
+    if (changed) {
+      renderRanking(extraction, order);
+      rankedSearch.order = order;
+    }
     appendChatLine('You', message);
     appendChatLine('Assistant', reply);
     chatInput.value = '';
-    chatStatus.textContent = order ? 'Ranking updated. The source page is unchanged.' : '';
+    const summary = !order ? '' : changed ? 'Ranking updated. The source page is unchanged.' : 'Order unchanged.';
+    chatStatus.textContent = repaired ? `${summary} ${repairNotice}` : summary;
   } catch (error) {
     chatStatus.textContent = signal.aborted ? 'Follow-up cancelled.'
       : error?.name === 'TimeoutError' ? 'Follow-up timed out.'

@@ -50,7 +50,7 @@ const rankHost = {
 };
 const session = new RankingSession('fixture-model');
 const rank = (host = rankHost) => session.rank(host, JSON.stringify(snapshot));
-assert.deepEqual(JSON.parse(await rank()), { extraction: cards, order: [2, 1] });
+assert.deepEqual(JSON.parse(await rank()), { extraction: cards, order: [2, 1], repaired: false });
 assert.deepEqual(calls, ['detect', 'extract', 'rank', 'extract']);
 
 let turns;
@@ -68,11 +68,11 @@ const chatHost = {
   },
 };
 const refine = (message, host = chatHost) => session.refine(host, message);
-assert.deepEqual(JSON.parse(await refine('Put Pine first.')), { reply: 'Pine is now first.', order: [1, 2] });
+assert.deepEqual(JSON.parse(await refine('Put Pine first.')), { reply: 'Pine is now first.', order: [1, 2], repaired: false });
 assert.deepEqual(context, { ...cards, order: [2, 1] });
 assert.deepEqual(turns, [{ role: 'user', content: 'Put Pine first.' }]);
 for (const [bad, pattern] of [
-  [{ reply: 'Bad order', order: [1, 1] }, /exactly once/],
+  [{ reply: 'Bad order', order: [99] }, /any known result IDs/],
   [{ reply: ' ', order: null }, /empty reply/],
   [{ reply: 'Unexpected field', order: null, extra: true }, /Invalid refinement response/],
 ]) {
@@ -90,14 +90,20 @@ assert.deepEqual(JSON.parse(await refine('Now answer only.', {
     await chatHost.complete(...args);
     return jsonAnswer({ reply: 'There are two trails.', order: null });
   },
-})), { reply: 'There are two trails.', order: null });
+})), { reply: 'There are two trails.', order: null, repaired: false });
 assert.deepEqual(context, { ...cards, order: [1, 2] });
 assert.deepEqual(turns, [
   { role: 'user', content: 'Put Pine first.' },
   { role: 'assistant', content: 'Pine is now first.' },
   { role: 'user', content: 'Now answer only.' },
 ]);
-console.log('WASM session retains accepted chat and ordering, and does not keep failed turns.');
+assert.deepEqual(JSON.parse(await refine('Put Cedar first.', {
+  ...chatHost,
+  complete: async () => jsonAnswer({ reply: 'Cedar is now first.', order: [2, 2, 99] }),
+})), { reply: 'Cedar is now first.', order: [2, 1], repaired: true });
+await refine('Keep refining from this order.');
+assert.deepEqual(context, { ...cards, order: [2, 1] });
+console.log('WASM session retains accepted chat and repaired ordering, and does not keep failed turns.');
 
 for (const tool_calls of [[], [extractCall, extractCall], [functionCall('navigate', { selector: 'a' })],
   [functionCall('extract_cards', { selector: '' })], [functionCall('extract_cards', { selector: 'a'.repeat(501) })],
@@ -110,10 +116,19 @@ for (const tool_calls of [[], [extractCall, extractCall], [functionCall('navigat
   assert.equal(extractions, 0, 'malformed or undeclared calls cannot reach the page');
 }
 await assert.rejects(refine('No successful rank.'), /Rank a page before refining/);
-for (const order of [[1], [1, 1], [1, 3], [1, '2'], [1, 2, 3]]) {
-  await assert.rejects(rank({ ...rankHost, complete: async (phase, body) => (
-    phase === 'detect' ? rankHost.complete(phase, body) : jsonAnswer({ order })
-  ) }), /exactly once|Invalid ranking response/);
+const rankWith = response => rank({ ...rankHost, complete: async (phase, body) => (
+  phase === 'detect' ? rankHost.complete(phase, body) : jsonAnswer(response)
+) });
+for (const [order, expected] of [
+  [[2], [2, 1]], [[2, 2], [2, 1]], [[99, 2], [2, 1]], [[1, 2, 3], [1, 2]],
+]) {
+  assert.deepEqual(JSON.parse(await rankWith({ order })), { extraction: cards, order: expected, repaired: true });
+}
+for (const order of [[], [99]]) {
+  await assert.rejects(rankWith({ order }), /any known result IDs/);
+}
+for (const response of [{ order: [1, '2'] }, { order: null }, {}, { order: [1, 2], repaired: true }]) {
+  await assert.rejects(rankWith(response), /Invalid ranking response/);
 }
 const pageError = new Error('page inaccessible');
 await assert.rejects(rank({ ...rankHost, extractCards: async () => { throw pageError; } }), error => error === pageError);
@@ -131,9 +146,9 @@ assert.deepEqual(JSON.parse(await rank({
     assert.equal(phase, 'detect', 'ranking should not run without a query');
     return rankHost.complete(phase, body);
   },
-})), { extraction: noQuery, order: [1, 2] });
+})), { extraction: noQuery, order: [1, 2], repaired: false });
 assert.deepEqual(JSON.parse(await refine('Prefer Cedar.', { ...chatHost, extractCards: extractUnknown })), {
-  reply: 'Pine is now first.', order: [1, 2],
+  reply: 'Pine is now first.', order: [1, 2], repaired: false,
 });
 assert.deepEqual(context, { ...noQuery, order: [1, 2] });
 assert.deepEqual(turns, [{ role: 'user', content: 'Prefer Cedar.' }]);

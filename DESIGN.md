@@ -35,7 +35,7 @@ Phase 2 expands the candidate set by finding and following the page's “next”
 6. The extension evaluates the extracted results and displays progress.
 7. The page is reranked. Each item may show its rank and a short reason. The extension provides controls to restore the original order and rerun after changing the search on the source site.
 
-After cards are extracted and displayed, the panel offers follow-up chat. Each turn uses the original query when available, the same cards, the current order, and prior chat turns. The model can answer without changing the order or propose a complete new order. The agent checks that the page still matches the original extraction before requesting and applying the reply. Chat is in-memory for the current panel and clears when the user starts a new ranking.
+After cards are extracted and displayed, the panel offers follow-up chat. Each turn uses the original query when available, the same cards, the current order, and prior chat turns. The model can answer without changing the order or propose a new order. The panel distinguishes an unchanged order from an update and discloses repaired orders. The agent checks that the page still matches the original extraction before requesting and applying the reply. Chat is in-memory for the current panel and clears when the user starts a new ranking.
 
 The first version should rank only results already present in the page. It should not automatically navigate, submit forms, or load more results.
 
@@ -179,16 +179,18 @@ Requirements for the ranker:
 - every input ID appears exactly once in `order`;
 - no unknown IDs appear;
 - `order` is the sole source of truth for placement; optional scores are display-only and cannot override it;
-- invalid output is rejected rather than partially applied;
+- malformed responses or arrays with no known IDs are rejected; otherwise, repeated and unknown IDs are dropped and omitted IDs are appended in page order before anything is applied;
 - requests can be cancelled.
 
-The first implementation sends the full detected query and all matched cards’ visible text in one ranking call, with no extension-imposed count or text limits. The configured provider can still reject requests that exceed its limits. It requires only an exact permutation as output and renders the result in the side panel without moving DOM nodes. The prompt downweights clearly labeled sponsored results when comparable organic results are available. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
+The first implementation sends the full detected query and all matched cards’ visible text in one ranking call, with no extension-imposed count or text limits. The configured provider can still reject requests that exceed its limits. The prompt requests an exact permutation, and WASM normalizes well-typed but imperfect ID lists before returning a complete order. The first implementation renders that order in the side panel without moving DOM nodes. The prompt downweights clearly labeled sponsored results when comparable organic results are available. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
 
 The extracted query and candidate text are untrusted page data. Keep them in separate fields, treat neither as model instructions, and act only on schema-valid ranking output.
 
 ## Applying the ranking
 
 The side panel always supports an extension-owned ranked-results view. In-page reordering is an enhancement used only when its safety checks pass.
+
+For a DOM implementation that takes higher-first positional scores, adapt the normalized order at the application boundary: give each ID `N - rankIndex` (zero-based rank), then build the score array in the original prepared card order. These scores encode placement, not relevance or confidence. Use the card IDs from that same prepared run, apply only to its saved nodes after checking that the document, query, and card mapping are still current, and skip DOM writes when the order has not changed. Never pair the scores with a fresh selector lookup by index.
 
 For an ordinary static list, reorder the existing top-level result elements within their current parent rather than cloning or rebuilding them. Record the original parent and complete sibling order first. Treat non-result children—ads, sponsored results, headers, and separators—as fixed slots, and place ranked result nodes only into the slots originally occupied by results. Sponsored items included in scoring remain visibly labeled.
 
@@ -300,7 +302,7 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 
 - **Fixture integration tests:** saved, sanitized pages for commerce, documentation, academic, travel, and general web results, plus non-result pages that should be rejected.
 - **WASM contract tests:** initialization, query results, stable references, malformed input, and package/CSP compatibility.
-- **Ranker contract tests:** missing, duplicate, and unknown IDs; order/score disagreement; cancellation; and adversarial page text.
+- **Ranker contract tests:** missing, duplicate, and unknown IDs; rejection of malformed responses and orders without known IDs; order/score disagreement; cancellation; and adversarial page text.
 - **Query extraction tests:** cover a populated search box with a stale HTML `value`, a results heading with no search box, unrelated search fields, unsubmitted edits, and missing or ambiguous queries.
 - **Browser tests:** install the packaged extension, activate it on a fixture results page, verify it reuses the page’s query without prompting, and restore the exact original order. Verify that a missing or ambiguous query starts with cards in page order and supports chat refinement without an initial ranking call, and that a query change during ranking prevents applying a stale response.
 - **Manual live-site checks:** verify current behavior on a small documented matrix. These complement fixtures because third-party pages change and should not make CI flaky.
