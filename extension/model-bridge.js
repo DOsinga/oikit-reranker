@@ -37,13 +37,6 @@
     }
     return parts.join(' > ');
   };
-  const commonAncestor = elements => {
-    if (!elements.length) return null;
-    for (let ancestor = elements[0].parentElement; ancestor; ancestor = ancestor.parentElement) {
-      if (elements.every(element => ancestor.contains(element))) return ancestor;
-    }
-    return null;
-  };
   const sample = element => {
     const clone = element.cloneNode(true);
     clone.querySelectorAll('script, style, noscript, iframe, object, embed, svg, canvas').forEach(node => node.remove());
@@ -57,31 +50,15 @@
   };
 
   globalThis.rerankerModel = {
-    version: 3,
+    version: 2,
     capture() {
       const root = document.querySelector('main, [role="main"]') ?? document.body;
       if (!root) return { error: 'Page has no inspectable body.' };
-      const candidates = [];
-      const groups = new Map();
-      for (const element of root.querySelectorAll('[data-testid], [role="listitem"]')) {
-        const marker = element.getAttribute('data-testid')
-          ? `[data-testid="${CSS.escape(element.getAttribute('data-testid'))}"]`
-          : '[role="listitem"]';
-        if (!groups.has(marker)) groups.set(marker, []);
-        groups.get(marker).push(element);
-      }
-      for (const [itemSelector, elements] of groups) {
-        if (elements.length < 2 || elements.length > MAX_RESULTS || elements.filter(element => element.querySelector('a[href]')).length / elements.length < 0.6) continue;
-        const container = commonAncestor(elements);
-        if (!container || !root.contains(container)) continue;
-        const items = [...container.querySelectorAll(itemSelector)];
-        candidates.push({ score: 5000 + items.length, selector: selectorFor(container), itemSelector, itemCount: items.length, samples: items.slice(0, 3).map(sample) });
-      }
-      for (const element of root.querySelectorAll('*')) {
+      const candidates = [...root.querySelectorAll('*')].map(element => {
         const children = [...element.children];
-        if (children.length < 2 || children.length > MAX_RESULTS) continue;
+        if (children.length < 2 || children.length > MAX_RESULTS) return null;
         const linked = children.filter(child => child.querySelector('a[href]'));
-        if (linked.length / children.length < 0.6) continue;
+        if (linked.length / children.length < 0.6) return null;
         const repeatedTags = Math.max(...Object.values(children.reduce((counts, child) => {
           counts[child.localName] = (counts[child.localName] ?? 0) + 1;
           return counts;
@@ -89,18 +66,17 @@
         const score = (element.getAttribute('role') === 'list' ? 1000 : 0)
           + (/list|results/i.test(element.getAttribute('data-testid') ?? '') ? 500 : 0)
           + (element.id ? 100 : 0) + repeatedTags + linked.length;
-        candidates.push({ score, selector: selectorFor(element), itemSelector: ':scope > *', itemCount: children.length, samples: linked.slice(0, 3).map(sample) });
-      }
-      const seen = new Set();
-      const compactCandidates = candidates.sort((a, b) => b.score - a.score).filter(candidate => {
-        const key = `${candidate.selector}\n${candidate.itemSelector}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      }).slice(0, MAX_CANDIDATES).map(({ score, ...candidate }) => candidate);
+        return {
+          score,
+          selector: selectorFor(element),
+          itemCount: children.length,
+          samples: children.filter(child => child.querySelector('a[href]')).slice(0, 3).map(sample),
+        };
+      }).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, MAX_CANDIDATES)
+        .map(({ score, ...candidate }) => candidate);
       const queryControls = [...document.querySelectorAll('input[type="search"], input[name], [role="search"] input, h1')]
         .slice(0, 12).map(element => ({ selector: selectorFor(element), value: (element.value ?? text(element)).slice(0, 300) }));
-      return { url: location.href, title: document.title.slice(0, 300), candidates: compactCandidates, queryControls };
+      return { url: location.href, title: document.title.slice(0, 300), candidates, queryControls };
     },
 
     extract(recipe) {
