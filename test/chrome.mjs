@@ -184,6 +184,7 @@ try {
     document.querySelector('#settings').requestSubmit();
   `);
   const panelStatus = () => evaluate(panel, text('#status'));
+  const liveOrder = () => evaluate(page, `[...document.querySelectorAll('main li')].map(card => card.innerText.trim())`);
   const ranked = () => evaluate(panel, `[...document.querySelectorAll('#matches li')].map(li => li.textContent)`);
   // Disable WASM instantiation until the first submission fails. A JS-only
   // fallback would contact the mock model and fail these assertions.
@@ -205,7 +206,7 @@ try {
   assert.match(rankingRequests[0].prompt, /prefer comparable organic results/);
   assert.deepEqual(rankingRequests[0].data, extraction);
   assert.deepEqual(await ranked(), [original[2], original[0], original[1]]);
-  assert.deepEqual(await evaluate(page, `[...document.querySelectorAll('main li')].map(card => card.textContent)`),
+  assert.deepEqual(await liveOrder(),
     [original[2], original[0], original[1]]);
   assert.deepEqual(cardTexts(await extract()), original);
 
@@ -222,7 +223,7 @@ try {
   assert.deepEqual(chatRequests[0].turns, [{ role: 'user', content: 'Put Pine first.' }]);
   const refinedOrder = [original[0], original[2], original[1]];
   assert.deepEqual(await ranked(), refinedOrder);
-  assert.deepEqual(await evaluate(page, `[...document.querySelectorAll('main li')].map(card => card.textContent)`), refinedOrder);
+  assert.deepEqual(await liveOrder(), refinedOrder);
   assert.deepEqual(await transcript(), ['You: Put Pine first.', 'Assistant: Pine Trail is now first.']);
 
   chatReply = { reply: '<em>There are three trails.</em>', order: null };
@@ -239,11 +240,19 @@ try {
   assert.deepEqual(await ranked(), refinedOrder);
   assert.deepEqual(cardTexts(await extract()), original);
 
-  chatReply = { reply: 'This must not render.', order: [2, 2, 2] };
-  await sendChat('Try an invalid ranking.');
-  await until('invalid chat order to be rejected', async () => (await chatStatus()).includes('exactly once'));
+  chatReply = { reply: 'Pine is still first.', order: [1, 3, 3, 99] };
+  await sendChat('Keep Pine first.');
+  await until('unchanged and repaired chat ranking', async () => (await chatStatus()).startsWith('Order unchanged.')
+    && (await chatStatus()).includes('imperfect ranking'));
   assert.deepEqual(await ranked(), refinedOrder);
-  assert.equal((await transcript()).length, 4);
+  assert.deepEqual(await liveOrder(), refinedOrder);
+  assert.equal((await transcript()).at(-1), 'Assistant: Pine is still first.');
+
+  chatReply = { reply: 'This must not render.', order: [99] };
+  await sendChat('Try an invalid ranking.');
+  await until('invalid chat order to be rejected', async () => (await chatStatus()).includes('any known result IDs'));
+  assert.deepEqual(await ranked(), refinedOrder);
+  assert.equal((await transcript()).length, 6);
 
   chatReply = { reply: 'This must not render.', order: [2, 1, 3] };
   holdChat = true;
@@ -255,21 +264,34 @@ try {
   holdChat = false;
   await until('stale chat response to be rejected', async () => (await chatStatus()).includes('query or results changed'));
   assert.deepEqual(await ranked(), refinedOrder);
-  assert.equal((await transcript()).length, 4);
+  assert.equal((await transcript()).length, 6);
   const chatCount = chatRequests.length;
   await sendChat('Try again after the search changed.');
   await until('stale page to block chat', async () => (await chatStatus()).includes('query or results changed'));
   assert.equal(chatRequests.length, chatCount);
   await evaluate(page, `document.querySelector('main h1').textContent = 'Search results for “trails”'`);
 
-  rankingOrder = [3, 1, 1];
+  rankingOrder = [3, 3, 99];
   await submitRank();
-  await until('invalid order to be rejected', async () => (await panelStatus()).includes('exactly once'));
-  assert.deepEqual(await ranked(), []);
-  assert.equal(await evaluate(panel, `document.querySelector('#refinement').hidden`), true);
+  await until('a repaired initial ranking', async () => (await panelStatus()).startsWith('Ranked 3')
+    && (await panelStatus()).includes('imperfect ranking'));
+  const repairedOrder = [original[2], original[0], original[1]];
+  assert.deepEqual(await ranked(), repairedOrder);
+  assert.deepEqual(await liveOrder(), repairedOrder);
   assert.deepEqual(await transcript(), []);
 
+  await evaluate(page, `
+    globalThis.cardMutations = 0;
+    new MutationObserver(records => { globalThis.cardMutations += records.length; })
+      .observe(document.querySelector('main ul'), { childList: true });
+  `);
   rankingOrder = [3, 1, 2];
+  await submitRank();
+  await until('an unchanged initial ranking', async () => (await panelStatus()) === 'Order unchanged for 3 results.');
+  assert.deepEqual(await ranked(), repairedOrder);
+  assert.deepEqual(await liveOrder(), repairedOrder);
+  assert.equal(await evaluate(page, 'globalThis.cardMutations'), 0);
+
   holdRanking = true;
   await submitRank();
   await until('pending ranking', () => respondToRanking);

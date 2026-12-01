@@ -21,6 +21,10 @@
     return distinct.length === 1 ? distinct[0] : null;
   }
 
+  function readCards(cards) {
+    return cards.map((card, index) => ({ id: index + 1, text: card.innerText?.trim() ?? '' }));
+  }
+
   globalThis.rerankerModel = {
     capture() {
       const root = document.documentElement;
@@ -34,7 +38,12 @@
       if (state.prepared?.cardSelector === cardSelector
           && state.prepared.cards.every(card => card.isConnected)
           && state.prepared.markers.every(marker => marker.isConnected)) {
-        return state.prepared.extraction;
+        // Keep IDs tied to the original nodes, but re-read page data for WASM's stale check.
+        const { cards } = state.prepared;
+        return {
+          query: findQuery(cards),
+          results: readCards(cards),
+        };
       }
       state.prepared?.markers.forEach(marker => marker.remove());
       let cards;
@@ -44,15 +53,12 @@
         return { error: `Invalid card selector: ${error?.message ?? error}` };
       }
       if (!cards.length) return { error: 'The selector matched no visible result cards.' };
-      const results = cards.map((card, index) => ({
-        id: index + 1,
-        text: card.innerText?.trim() ?? '',
-      }));
+      const results = readCards(cards);
       if (results.some(result => !result.text)) return { error: 'Some result cards have no readable text.' };
       const markers = cards.map(() => document.createComment('oi-kit-card'));
       cards.forEach((card, index) => card.before(markers[index]));
       const extraction = { query: findQuery(cards), results };
-      state.prepared = { cardSelector, cards, markers, extraction };
+      state.prepared = { cardSelector, cards, markers };
       return extraction;
     },
 
@@ -68,9 +74,12 @@
         return { error: 'The ranking is not a permutation of the result-card IDs.' };
       }
       const ranked = order.map(id => prepared.cards[id - 1]);
+      if (ranked.every((card, index) => prepared.markers[index].nextSibling === card)) {
+        return { count: ranked.length, changed: false };
+      }
       prepared.cards.forEach(card => card.remove());
       prepared.markers.forEach((marker, index) => marker.after(ranked[index]));
-      return { count: ranked.length };
+      return { count: ranked.length, changed: true };
     },
   };
 })();

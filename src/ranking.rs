@@ -198,13 +198,13 @@ struct Extraction {
     results: Vec<Card>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Order {
     order: Vec<u32>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RefinementReply {
     reply: String,
@@ -311,12 +311,25 @@ fn extraction_from(message: &Message) -> Result<Extraction> {
     Ok(serde_json::from_value(value.clone())?)
 }
 
-fn validate_order(order: &[u32], extraction: &Extraction) -> Result<()> {
-    let mut ids: HashSet<_> = extraction.results.iter().map(|card| card.id).collect();
-    if order.len() != ids.len() || !order.iter().all(|id| ids.remove(id)) {
-        bail!("Model ranking must include every result ID exactly once.");
+fn repair_order(order: Vec<u32>, extraction: &Extraction) -> Result<(Vec<u32>, bool)> {
+    let mut remaining: HashSet<_> = extraction.results.iter().map(|card| card.id).collect();
+    let received = order.len();
+    let mut repaired: Vec<_> = order
+        .into_iter()
+        .filter(|id| remaining.remove(id))
+        .collect();
+    if repaired.is_empty() {
+        bail!("Model ranking did not include any known result IDs.");
     }
-    Ok(())
+    let changed = repaired.len() != received || !remaining.is_empty();
+    repaired.extend(
+        extraction
+            .results
+            .iter()
+            .map(|card| card.id)
+            .filter(|id| remaining.contains(id)),
+    );
+    Ok((repaired, changed))
 }
 
 fn parse_reply<T: DeserializeOwned>(message: &Message) -> Result<T> {
@@ -456,9 +469,9 @@ impl RankedSearch {
         Ok(())
     }
 
-    async fn start(model: &str, host: Rc<Host>, snapshot: Value) -> Result<Self> {
+    async fn start(model: &str, host: Rc<Host>, snapshot: Value) -> Result<(Self, bool)> {
         let (selector, extraction) = detect(model, snapshot, host.clone()).await?;
-        let order = if extraction.query.is_some() {
+        let (order, repaired) = if extraction.query.is_some() {
             let mut turn = Turn {
                 conversation: Conversation::new_unvalidated([
                     Message::user().with_text(serde_json::to_string(&extraction)?)
@@ -468,10 +481,12 @@ impl RankedSearch {
             infer_once(model, Phase::Rank, &mut turn).await?;
             let Order { order } = parse_reply(turn.last()?)
                 .context("Invalid ranking response (expected only an order array)")?;
-            validate_order(&order, &extraction)?;
-            order
+            repair_order(order, &extraction)?
         } else {
-            extraction.results.iter().map(|card| card.id).collect()
+            (
+                extraction.results.iter().map(|card| card.id).collect(),
+                false,
+            )
         };
         let ranked = Self {
             selector,
@@ -482,7 +497,7 @@ impl RankedSearch {
         if ranked.extraction.query.is_some() {
             ranked.verify(&host).await?;
         }
-        Ok(ranked)
+        Ok((ranked, repaired))
     }
 
     async fn refine(&mut self, model: &str, host: Rc<Host>, question: String) -> Result<String> {
@@ -510,12 +525,17 @@ impl RankedSearch {
         if answer.reply.is_empty() {
             bail!("Model returned an empty reply.");
         }
-        if let Some(order) = &answer.order {
-            validate_order(order, &self.extraction)?;
-        }
+        let (order, repaired) = match answer.order {
+            Some(order) => {
+                let (order, repaired) = repair_order(order, &self.extraction)?;
+                (Some(order), repaired)
+            }
+            None => (None, false),
+        };
         self.verify(&host).await?;
-        let output = serde_json::to_string(&answer)?;
-        if let Some(order) = answer.order {
+        let output =
+            json!({"reply": answer.reply, "order": order, "repaired": repaired}).to_string();
+        if let Some(order) = order {
             self.order = order;
         }
         // Replay the validated, user-visible answer rather than provider metadata or reasoning.
@@ -553,10 +573,12 @@ impl RankingSession {
         self.ranked = None;
         let host = Host::new(browser);
         let snapshot = serde_json::from_str(&snapshot).map_err(js_error)?;
-        let ranked = RankedSearch::start(&self.model, host.clone(), snapshot)
+        let (ranked, repaired) = RankedSearch::start(&self.model, host.clone(), snapshot)
             .await
             .map_err(|error| host.error(error))?;
-        let output = json!({"extraction": ranked.extraction, "order": ranked.order}).to_string();
+        let output =
+            json!({"extraction": ranked.extraction, "order": ranked.order, "repaired": repaired})
+                .to_string();
         self.ranked = Some(ranked);
         Ok(output)
     }
