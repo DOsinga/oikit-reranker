@@ -26,14 +26,21 @@ const server = createServer(async (req, res) => {
     providerRequests++;
     let body = '';
     for await (const chunk of req) body += chunk;
-    const { messages } = JSON.parse(body);
+    const { messages, tools, tool_choice } = JSON.parse(body);
     const data = JSON.parse(messages[1].content);
-    const respond = output => {
+    const respondMessage = message => {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] }));
+      res.end(JSON.stringify({ choices: [{ message }] }));
     };
-    if (data.page) respond({ cardSelector: 'main li' });
-    else if ('order' in data) {
+    const respond = output => respondMessage({ content: JSON.stringify(output) });
+    if (data.page) {
+      assert.equal(tools[0].function.name, 'extract_cards');
+      assert.equal(tool_choice.function.name, 'extract_cards');
+      respondMessage({ content: null, tool_calls: [{
+        id: 'card-detection', type: 'function',
+        function: { name: 'extract_cards', arguments: JSON.stringify({ selector: 'main li' }) },
+      }] });
+    } else if ('order' in data) {
       chatRequests.push({ data, turns: messages.slice(2) });
       if (holdChat) respondToChat = () => respond(chatReply);
       else respond(chatReply);

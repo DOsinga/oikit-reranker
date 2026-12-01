@@ -61,7 +61,7 @@ The extension uses Chrome Manifest V3 and has four main parts.
 
 The side panel is the required extension surface. It shows the detected query, detection status, progress, explanations, restore controls, and the extension-owned combined-results view needed in Phase 2.
 
-The side panel owns the UI, provider credentials, and network transport while it is open. It hosts the oi-kit/WASM agent and forwards its read-only tool requests to the content script; it does not directly manipulate the page. Model requests are cancelled if the panel closes; Phase 1 does not promise that an interrupted ranking job can resume.
+The side panel owns the UI, provider credentials, permissions, and cancellable `fetch` transport while it is open. It passes request and response bodies through unchanged and forwards the read-only extraction capability to the content script; it does not directly manipulate the page. Model requests are cancelled if the panel closes; Phase 1 does not promise that an interrupted ranking job can resume.
 
 ### Content script
 
@@ -81,7 +81,7 @@ It should keep stable runtime IDs for candidate elements rather than passing DOM
 
 The oi-kit module runs in an extension-controlled context allowed by the Manifest V3 content security policy. The exact generated API and runtime location should be settled with a small build spike before the rest of the extension is built.
 
-The WASM agent orchestrates the workflow; it does not read the DOM or score cards itself. The isolated-world bridge reads the live page, and the provider evaluates relevance. The panel exposes only those fixed capabilities to WASM. A selector is data, never executable code.
+oi-kit’s `InferenceRunner` drives a browser-backed Chat Completions provider in WASM. WASM owns the prompts, provider encoding and decoding, tool dispatch, output validation, and the panel’s in-memory conversation, extracted cards, and current order. Only detection advertises a tool: `extract_cards`, which accepts a validated CSS selector. Ranking and chat are text-only inference with validated JSON output. The isolated-world bridge reads the live page, and the model evaluates relevance. A selector is data, never executable code.
 
 ### Background service worker
 
@@ -91,7 +91,7 @@ The service worker handles extension lifecycle work and settings that do not bel
 
 ### Detecting a search-results page
 
-The first Phase 1 experiment removes scripts, styles, SVG, embedded content, and similar non-content elements from a copy of the page, then sends the remaining HTML to a user-configured model. The model returns exactly one value: a CSS selector matching the repeated search-result cards. Local code does not identify candidate lists or ask for title, link, query, or other field selectors yet.
+The first Phase 1 experiment removes scripts, styles, SVG, embedded content, and similar non-content elements from a copy of the page, then sends the remaining HTML to a user-configured model. The model calls `extract_cards` exactly once with one argument: a CSS selector matching the repeated search-result cards. Local code does not identify candidate lists or ask for title, link, query, or other field selectors yet.
 
 The selector is untrusted input. The extension validates its type and length, applies it read-only in Chrome's isolated world, and extracts visible card text. More aggressive reduction and structured field extraction come later. Model-generated JavaScript is never injected into the page.
 

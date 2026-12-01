@@ -148,4 +148,6 @@ fn js_error(err: impl std::fmt::Display) -> JsValue {
 }
 
 #[cfg(target_arch = "wasm32")]
+mod prompts;
+#[cfg(target_arch = "wasm32")]
 mod ranking;

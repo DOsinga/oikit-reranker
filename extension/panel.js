@@ -1,5 +1,5 @@
-import { requestCardSelector, requestRanking, requestRefinement } from './model.js';
-import initAgent, { refine_page, rerank_page } from './wasm/oikit.js';
+import { complete } from './transport.js';
+import initAgent, { RankingSession } from './wasm/oikit.js';
 
 const form = document.querySelector('#settings');
 const endpoint = document.querySelector('#endpoint');
@@ -51,6 +51,7 @@ async function extractCards({ target, url }, selector, signal) {
     func: (selector, url) => globalThis.rerankerModel.extractCards(selector, url),
     args: [selector, url],
   });
+  await ensureActivePage(target.tabId, url);
   signal.throwIfAborted();
   if (result?.error) throw new Error(result.error);
   return result;
@@ -76,6 +77,7 @@ function appendChatLine(speaker, text) {
 }
 
 function clearChat() {
+  rankedSearch?.session.free();
   rankedSearch = undefined;
   refinement.hidden = true;
   chatLog.replaceChildren();
@@ -89,6 +91,7 @@ async function inspect(settings, signal) {
   query.textContent = '';
   matches.replaceChildren();
   let phase = 'Inspection';
+  let session;
   const diagnostics = { provider: { endpoint: settings.endpoint, model: settings.model } };
   showDebug(diagnostics);
   try {
@@ -111,39 +114,35 @@ async function inspect(settings, signal) {
     }
     signal.throwIfAborted();
 
-    // The agent decides when to call these capabilities and validates their
-    // outputs. Chrome-specific access and provider settings stay in the panel.
-    const outcome = await rerank_page({
-      async selectCards() {
-        signal.throwIfAborted();
-        status.textContent = `Asking ${settings.model} for the card selector…`;
-        const { cardSelector } = await requestCardSelector(settings, snapshot, modelSignal(signal));
-        diagnostics.cardSelector = cardSelector;
-        return cardSelector;
+    session = new RankingSession(settings.model);
+    const outcome = await session.rank({
+      complete(step, body) {
+        if (step === 'rank') {
+          const extraction = diagnostics.extraction;
+          query.textContent = `Search query: ${extraction.query}`;
+          phase = 'Ranking';
+          status.textContent = `Asking ${settings.model} to rank ${extraction.results.length} results…`;
+        } else {
+          status.textContent = `Asking ${settings.model} for the card selector…`;
+        }
+        return complete(settings, body, modelSignal(signal));
       },
       async extractCards(selector) {
         const result = await extractCards(source, selector, signal);
         if (!diagnostics.extraction) {
+          diagnostics.cardSelector = selector;
           diagnostics.extraction = result;
           showDebug(diagnostics);
         }
         return JSON.stringify(result);
       },
-      async rankCards(input) {
-        signal.throwIfAborted();
-        const extraction = JSON.parse(input);
-        query.textContent = `Search query: ${extraction.query}`;
-        phase = 'Ranking';
-        status.textContent = `Asking ${settings.model} to rank ${extraction.results.length} results…`;
-        return JSON.stringify(await requestRanking(settings, extraction, modelSignal(signal)));
-      },
-    });
+    }, JSON.stringify(snapshot));
     const { extraction, order } = JSON.parse(outcome);
-    await ensureActivePage(tabId, snapshot.url);
     signal.throwIfAborted();
 
     renderRanking(extraction, order);
-    rankedSearch = { settings, source, selector: diagnostics.cardSelector, extraction, order, history: [] };
+    rankedSearch = { settings, source, extraction, session };
+    session = undefined;
     refinement.hidden = false;
     diagnostics.order = order;
     showDebug(diagnostics);
@@ -157,6 +156,8 @@ async function inspect(settings, signal) {
     status.textContent = signal.aborted ? `${phase} cancelled.`
       : error?.name === 'TimeoutError' ? `${phase} timed out.`
       : `${phase} failed: ${message}`;
+  } finally {
+    session?.free();
   }
 }
 
@@ -164,34 +165,28 @@ chatForm.addEventListener('submit', async event => {
   event.preventDefault();
   const message = chatInput.value.trim();
   if (!rankedSearch || !message || submit.disabled) return;
-  const { settings, source, selector, extraction, order, history } = rankedSearch;
+  const { settings, source, extraction, session } = rankedSearch;
   submit.disabled = chatSubmit.disabled = chatInput.readOnly = true;
   request = new AbortController();
   const { signal } = request;
   chatCancel.hidden = false;
   chatStatus.textContent = `Asking ${settings.model}…`;
   try {
-    const outcome = await refine_page({
+    const outcome = await session.refine({
       async extractCards(selector) {
         return JSON.stringify(await extractCards(source, selector, signal));
       },
-      async refineCards(input) {
-        signal.throwIfAborted();
-        return JSON.stringify(await requestRefinement(settings, JSON.parse(input), modelSignal(signal)));
+      complete(_, body) {
+        return complete(settings, body, modelSignal(signal));
       },
-    }, JSON.stringify({ selector, extraction, order, history, message }));
-    const { reply, order: updated } = JSON.parse(outcome);
-    await ensureActivePage(source.target.tabId, source.url);
+    }, message);
+    const { reply, order } = JSON.parse(outcome);
     signal.throwIfAborted();
-    if (updated) {
-      renderRanking(extraction, updated);
-      rankedSearch.order = updated;
-    }
-    history.push({ question: message, reply });
+    if (order) renderRanking(extraction, order);
     appendChatLine('You', message);
     appendChatLine('Assistant', reply);
     chatInput.value = '';
-    chatStatus.textContent = updated ? 'Ranking updated. The source page is unchanged.' : '';
+    chatStatus.textContent = order ? 'Ranking updated. The source page is unchanged.' : '';
   } catch (error) {
     chatStatus.textContent = signal.aborted ? 'Follow-up cancelled.'
       : error?.name === 'TimeoutError' ? 'Follow-up timed out.'
