@@ -1,5 +1,6 @@
 (() => {
   const REMOVED_ELEMENTS = 'script, style, noscript, iframe, object, embed, svg, canvas';
+  const state = globalThis.rerankerState ??= { runs: new Map() };
 
   globalThis.rerankerModel = {
     capture() {
@@ -10,34 +11,44 @@
       return { url: location.href, title: document.title, html: clone.outerHTML };
     },
 
-    extractCards(cardSelector) {
+    prepareCards(cardSelector) {
       try {
         const cards = [...document.querySelectorAll(cardSelector)];
-        return {
+        const markers = cards.map(() => document.createComment('oi-kit-card'));
+        cards.forEach((card, index) => card.before(markers[index]));
+        const runId = crypto.randomUUID();
+        state.runs.set(runId, {
           cardSelector,
-          fragments: cards.map(card => card.outerHTML),
-        };
+          cards,
+          markers,
+          texts: cards.map(card => (card.innerText ?? card.textContent ?? '').trim()),
+        });
+        return { runId, fragments: cards.map(card => card.outerHTML) };
       } catch (error) {
         return { error: `Invalid card selector: ${error?.message ?? error}` };
       }
     },
 
-    reorderCards(cardSelector, scores) {
+    reorderCards(runId, scores) {
       try {
-        const cards = [...document.querySelectorAll(cardSelector)].map((card, index) => ({
+        const run = state.runs.get(runId);
+        if (!run) throw new Error('The prepared cards are no longer available.');
+        if (!Array.isArray(scores) || scores.length !== run.cards.length || scores.some(score => !Number.isFinite(score))) {
+          throw new Error(`Expected ${run.cards.length} finite scores, received ${scores?.length ?? 0}.`);
+        }
+        if (run.cards.some(card => !card.isConnected) || run.markers.some(marker => !marker.isConnected)) {
+          throw new Error('The page changed while the cards were being scored.');
+        }
+        const sorted = run.cards.map((card, index) => ({
           card,
           score: scores[index],
-          text: (card.innerText ?? card.textContent ?? '').trim(),
-        }));
-        if (scores.length !== cards.length || scores.some(score => !Number.isFinite(score))) {
-          throw new Error(`Expected ${cards.length} finite scores, received ${scores.length}.`);
-        }
-        const markers = cards.map(() => document.createComment('oi-kit-card'));
-        cards.forEach(({ card }, index) => card.replaceWith(markers[index]));
-        const sorted = cards.slice().sort((left, right) => left.score - right.score);
-        markers.forEach((marker, index) => marker.replaceWith(sorted[index].card));
+          text: run.texts[index],
+        })).sort((left, right) => right.score - left.score);
+        run.cards.forEach(card => card.remove());
+        run.markers.forEach((marker, index) => marker.replaceWith(sorted[index].card));
+        state.runs.delete(runId);
         return {
-          cardSelector,
+          cardSelector: run.cardSelector,
           count: sorted.length,
           scores: sorted.map(({ score }) => score),
           texts: sorted.map(({ text }) => text),

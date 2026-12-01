@@ -103,15 +103,15 @@ try {
   let panel = await attach(panelTarget.targetId);
   const text = selector => `document.querySelector(${JSON.stringify(selector)})?.textContent`;
   const click = selector => `document.querySelector(${JSON.stringify(selector)}).click()`;
-  const extract = async () => evaluate(panel, `(async () => {
+  const prepare = async () => evaluate(panel, `(async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['model-bridge.js'] });
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: selector => globalThis.rerankerModel.extractCards(selector),
+      func: selector => globalThis.rerankerModel.prepareCards(selector),
       args: ['main li'],
     });
-    return result.fragments.map(html => new DOMParser().parseFromString(html, 'text/html').body.textContent.trim());
+    return result;
   })()`);
 
   const snapshot = await evaluate(panel, `(async () => {
@@ -123,14 +123,14 @@ try {
   assert.match(snapshot.html, /Pine Trail/);
   assert.doesNotMatch(snapshot.html, /<script/i);
 
-  let extraction = await extract();
-  assert.deepEqual(extraction, ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
+  let prepared = await prepare();
+  assert.deepEqual(prepared.fragments.map(html => html.replace(/<[^>]+>/g, '')), ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
   const reordered = await evaluate(panel, `(async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: (selector, scores) => globalThis.rerankerModel.reorderCards(selector, scores),
-      args: ['main li', [2, 1, 0]],
+      func: (runId, scores) => globalThis.rerankerModel.reorderCards(runId, scores),
+      args: [${JSON.stringify(prepared.runId)}, [1, 2, 3]],
     });
     return result;
   })()`);
@@ -152,12 +152,12 @@ try {
     return targetInfos.find(info => info.url === `chrome-extension://${extensionId}/panel.html`);
   });
   panel = await attach(reopenedPanelTarget.targetId);
-  extraction = await extract();
-  assert.deepEqual(extraction, ['Apple', 'Pear', 'Plum']);
+  prepared = await prepare();
+  assert.deepEqual(prepared.fragments.map(html => html.replace(/<[^>]+>/g, '')), ['Apple', 'Pear', 'Plum']);
   await evaluate(page, click('button'));
   assert.equal(await evaluate(page, text('li')), 'Blueberry');
-  extraction = await extract();
-  assert.deepEqual(extraction, ['Blueberry', 'Raspberry', 'Strawberry']);
+  prepared = await prepare();
+  assert.deepEqual(prepared.fragments.map(html => html.replace(/<[^>]+>/g, '')), ['Blueberry', 'Raspberry', 'Strawberry']);
   console.log('Chrome: action opened the side panel, captured sanitized HTML, and printed matched card text.');
 } finally {
   chrome.kill();

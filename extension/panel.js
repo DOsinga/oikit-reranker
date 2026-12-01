@@ -35,7 +35,7 @@ function scoreCards(fragments) {
   })).sort((left, right) =>
     left.text.localeCompare(right.text, undefined, { sensitivity: 'base', numeric: true }));
   const scores = Array(fragments.length);
-  ranked.forEach(({ index }, score) => { scores[index] = score; });
+  ranked.forEach(({ index }, rank) => { scores[index] = fragments.length - rank; });
   return scores;
 }
 
@@ -67,13 +67,13 @@ async function inspect(settings) {
 
     const target = { tabId, documentIds: [documentId] };
     await chrome.scripting.executeScript({ target, files: ['model-bridge.js'] });
-    const [{ result: cards }] = await chrome.scripting.executeScript({
-      target, func: selector => globalThis.rerankerModel.extractCards(selector), args: [cardSelector],
+    const [{ result: prepared }] = await chrome.scripting.executeScript({
+      target, func: selector => globalThis.rerankerModel.prepareCards(selector), args: [cardSelector],
     });
-    if (cards?.error) throw new Error(cards.error);
-    const scores = scoreCards(cards.fragments);
+    if (prepared?.error) throw new Error(prepared.error);
+    const scores = scoreCards(prepared.fragments);
     const [{ result: extraction }] = await chrome.scripting.executeScript({
-      target, func: (selector, values) => globalThis.rerankerModel.reorderCards(selector, values), args: [cardSelector, scores],
+      target, func: (runId, values) => globalThis.rerankerModel.reorderCards(runId, values), args: [prepared.runId, scores],
     });
     if (extraction?.error) throw new Error(extraction.error);
     diagnostics.extraction = extraction;
