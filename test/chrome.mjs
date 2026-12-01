@@ -125,6 +125,17 @@ try {
 
   let extraction = await extract();
   assert.deepEqual(extraction.texts, ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
+  const reordered = await evaluate(panel, `(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: selector => globalThis.rerankerModel.sortCardsAlphabetically(selector),
+      args: ['main li'],
+    });
+    return result;
+  })()`);
+  assert.deepEqual(reordered.texts, ['Birch Trail', 'Cedar Trail', 'Pine Trail']);
+  assert.deepEqual(await evaluate(page, `[...document.querySelectorAll('main li')].map(card => card.textContent)`), reordered.texts);
 
   await cdp('Page.navigate', { url: `${base}/test/spa.html` }, page);
   await until('panel disabled after navigation', async () => {

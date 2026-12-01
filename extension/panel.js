@@ -57,12 +57,12 @@ async function inspect(settings) {
     if (currentTab.id !== tabId || currentTab.url !== snapshot.url) throw new Error('The active page changed. Inspect again.');
     await chrome.scripting.executeScript({ target: { tabId }, files: ['model-bridge.js'] });
     const [{ result: extraction }] = await chrome.scripting.executeScript({
-      target: { tabId }, func: selector => globalThis.rerankerModel.extractCards(selector), args: [cardSelector],
+      target: { tabId }, func: selector => globalThis.rerankerModel.sortCardsAlphabetically(selector), args: [cardSelector],
     });
     if (extraction?.error) throw new Error(extraction.error);
     diagnostics.extraction = extraction;
     showDebug(diagnostics, true);
-    status.textContent = `Selector matched ${extraction.count} cards. Card text is in Debug information.`;
+    status.textContent = `Reordered ${extraction.count} cards alphabetically. Card text is in Debug information.`;
   } catch (error) {
     const message = error?.message ?? String(error);
     diagnostics.error = message;

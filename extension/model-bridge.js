@@ -22,5 +22,26 @@
         return { error: `Invalid card selector: ${error?.message ?? error}` };
       }
     },
+
+    sortCardsAlphabetically(cardSelector) {
+      try {
+        const cards = [...document.querySelectorAll(cardSelector)];
+        const markers = cards.map(() => document.createComment('oi-kit-card'));
+        cards.forEach((card, index) => card.replaceWith(markers[index]));
+        const sorted = cards.slice().sort((left, right) => {
+          const leftText = (left.innerText ?? left.textContent ?? '').trim();
+          const rightText = (right.innerText ?? right.textContent ?? '').trim();
+          return leftText.localeCompare(rightText, undefined, { sensitivity: 'base', numeric: true });
+        });
+        markers.forEach((marker, index) => marker.replaceWith(sorted[index]));
+        return {
+          cardSelector,
+          count: sorted.length,
+          texts: sorted.map(card => (card.innerText ?? card.textContent ?? '').trim()),
+        };
+      } catch (error) {
+        return { error: `Could not reorder cards: ${error?.message ?? error}` };
+      }
+    },
   };
 })();
