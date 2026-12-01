@@ -1686,6 +1686,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
+ "futures",
  "oi-kit-agent",
  "oi-kit-provider-types",
  "rmcp",
