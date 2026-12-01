@@ -34,27 +34,30 @@ async function activeTab() {
   return tab;
 }
 
-async function ensureActivePage(tabId, url) {
-  const currentTab = await activeTab();
-  if (currentTab.id !== tabId || currentTab.url !== url) throw new Error('The active page changed. Inspect again.');
-}
-
 function modelSignal(signal) {
   return AbortSignal.any([signal, AbortSignal.timeout(MODEL_TIMEOUT)]);
 }
 
-async function extractCards({ target, url }, selector, signal) {
+async function extractCards({ target }, selector, signal) {
   signal.throwIfAborted();
-  await ensureActivePage(target.tabId, url);
   const [{ result }] = await chrome.scripting.executeScript({
     target,
-    func: (selector, url) => globalThis.rerankerModel.extractCards(selector, url),
-    args: [selector, url],
+    func: selector => globalThis.rerankerModel.extractCards(selector),
+    args: [selector],
   });
-  await ensureActivePage(target.tabId, url);
   signal.throwIfAborted();
   if (result?.error) throw new Error(result.error);
   return result;
+}
+
+async function reorderCards({ target }, order) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target,
+    func: order => globalThis.rerankerModel.reorderCards(order),
+    args: [order],
+  });
+  if (result?.error) throw new Error(result.error);
+  return result.changed;
 }
 
 function sameOrder(left, right) {
@@ -109,7 +112,7 @@ async function inspect(settings, signal) {
     });
     if (snapshot?.error) throw new Error(snapshot.error);
     if (!snapshot?.html) throw new Error('Could not capture the active document.');
-    const source = { target, url: snapshot.url };
+    const source = { target };
     diagnostics.snapshot = { url: snapshot.url, title: snapshot.title, htmlLength: snapshot.html.length };
     showDebug(diagnostics);
 
@@ -146,6 +149,7 @@ async function inspect(settings, signal) {
     const { extraction, order, repaired } = JSON.parse(outcome);
     signal.throwIfAborted();
 
+    const moved = await reorderCards(source, order);
     renderRanking(extraction, order);
     rankedSearch = { settings, source, extraction, session, order };
     session = undefined;
@@ -156,10 +160,9 @@ async function inspect(settings, signal) {
     if (!extraction.query) {
       status.textContent = 'No clear search query detected. Tell the assistant what to prioritize.';
     } else {
-      const pageOrder = extraction.results.map(result => result.id);
-      const summary = sameOrder(order, pageOrder)
-        ? `Order unchanged for ${order.length} results.`
-        : `Ranked ${order.length} results. The source page is unchanged.`;
+      const summary = moved
+        ? `Ranked ${order.length} results. The source page was reordered.`
+        : `Order unchanged for ${order.length} results.`;
       status.textContent = repaired ? `${summary} ${repairNotice}` : summary;
     }
   } catch (error) {
@@ -196,14 +199,17 @@ chatForm.addEventListener('submit', async event => {
     const { reply, order, repaired } = JSON.parse(outcome);
     signal.throwIfAborted();
     const changed = order && !sameOrder(order, rankedSearch.order);
+    let moved = false;
     if (changed) {
+      moved = await reorderCards(source, order);
       renderRanking(extraction, order);
       rankedSearch.order = order;
     }
     appendChatLine('You', message);
     appendChatLine('Assistant', reply);
     chatInput.value = '';
-    const summary = !order ? '' : changed ? 'Ranking updated. The source page is unchanged.' : 'Order unchanged.';
+    const summary = !order ? '' : moved ? 'Ranking updated. The source page was reordered.'
+      : changed ? 'Ranking updated.' : 'Order unchanged.';
     chatStatus.textContent = repaired ? `${summary} ${repairNotice}` : summary;
   } catch (error) {
     chatStatus.textContent = signal.aborted ? 'Follow-up cancelled.'

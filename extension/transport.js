@@ -11,7 +11,10 @@ export async function complete(settings, body, signal) {
     },
     body,
   });
-  if (!response.ok) throw new Error(`Provider request failed (${response.status}).`);
+  if (!response.ok) {
+    const detail = (await response.text()).trim();
+    throw new Error(`Provider request failed (${response.status})${detail ? `: ${detail}` : '.'}`);
+  }
   const payload = await response.text();
   signal.throwIfAborted();
   return payload;
