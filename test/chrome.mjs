@@ -103,26 +103,34 @@ try {
   const panel = await attach(panelTarget.targetId);
   const text = selector => `document.querySelector(${JSON.stringify(selector)})?.textContent`;
   const click = selector => `document.querySelector(${JSON.stringify(selector)}).click()`;
-  const expectPanel = (selector, expected) => until(expected, async () => {
-    const actual = await evaluate(panel, text(selector));
-    if (actual?.includes('failed:')) throw new Error(actual);
-    return actual === expected;
-  });
-  await expectPanel('#status', 'Resolved 3 live DOM references through oi-kit.');
-  assert.equal(await evaluate(panel, text('#matches li')), 'Pine Trail');
-  await evaluate(panel, click('#replay'));
-  await expectPanel('#replay-status', 'Replayed ul shape on parsed HTML: 3 results.');
+  const recipe = {
+    containerSelector: 'main > ul', itemSelector: ':scope > li', titleSelector: 'h2',
+    linkSelector: 'a[href]', snippetSelector: null, querySelector: 'h1',
+  };
+  const extract = async () => evaluate(panel, `(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['model-bridge.js'] });
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: recipe => globalThis.rerankerModel.extract(recipe),
+      args: [${JSON.stringify(recipe)}],
+    });
+    return result;
+  })()`);
+
+  let extraction = await extract();
+  assert.deepEqual(extraction.results.map(result => result.title), ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
+  assert.equal(extraction.query, 'Search results for “trails”');
 
   await cdp('Page.navigate', { url: `${base}/test/spa.html` }, page);
   await until('client-rendered fixture', async () => await evaluate(page, text('li')) === 'Apple');
-  await evaluate(panel, click('#inspect'));
-  await expectPanel('#matches li', 'Apple');
+  extraction = await extract();
+  assert.deepEqual(extraction.results.map(result => result.title), ['Apple', 'Pear', 'Plum']);
   await evaluate(page, click('button'));
   assert.equal(await evaluate(page, text('li')), 'Blueberry');
-  // No reactivation between pushState/rerender and the panel's second inspection.
-  await evaluate(panel, click('#inspect'));
-  await expectPanel('#matches li', 'Blueberry');
-  console.log('Chrome: action opened side panel, WASM resolved live results, replay worked, and activeTab survived an SPA route change.');
+  extraction = await extract();
+  assert.deepEqual(extraction.results.map(result => result.title), ['Blueberry', 'Raspberry', 'Strawberry']);
+  console.log('Chrome: action opened the side panel and the fixed extractor handled static and SPA result lists.');
 } finally {
   chrome.kill();
   await exited;

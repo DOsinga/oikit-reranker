@@ -1,14 +1,21 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>oi-kit WASM spike</title>
-<h1>oi-kit WASM spike</h1>
-<p>Read-only inspection. No model calls or page changes.</p>
-<button id="inspect" type="button">Inspect active tab</button>
-<button id="replay" type="button" disabled>Replay shape on packaged sample</button>
+<title>oi-kit Reranker</title>
+<h1>oi-kit Reranker</h1>
+<p>Configure an OpenAI-compatible provider. A reduced copy of the current page is sent to it to identify search results.</p>
+<form id="settings">
+  <p><label>Endpoint <input id="endpoint" type="url" required size="45" placeholder="https://api.openai.com/v1/chat/completions"></label></p>
+  <p><label>Model <input id="model" required placeholder="gpt-4.1-mini"></label></p>
+  <p><label>API key <input id="api-key" type="password" autocomplete="off"></label></p>
+  <button type="submit">Save and inspect active tab</button>
+</form>
 <p id="status" role="status"></p>
+<p id="query"></p>
 <ol id="matches"></ol>
-<p id="replay-status" role="status"></p>
-<script src="snapshot.js"></script>
+<details id="debug-details">
+  <summary>Debug information</summary>
+  <pre id="debug"></pre>
+</details>
 <script type="module" src="panel.js"></script>
 </html>
