@@ -40,7 +40,7 @@ async function inspect(settings) {
     const initialTab = await activeTab();
     const tabId = initialTab.id;
     await chrome.scripting.executeScript({ target: { tabId }, files: ['model-bridge.js'] });
-    const [{ result: snapshot }] = await chrome.scripting.executeScript({
+    const [{ result: snapshot, documentId }] = await chrome.scripting.executeScript({
       target: { tabId }, func: () => globalThis.rerankerModel.capture(),
     });
     if (snapshot?.error) throw new Error(snapshot.error);
@@ -53,9 +53,10 @@ async function inspect(settings) {
     diagnostics.cardSelector = cardSelector;
     showDebug(diagnostics);
 
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['model-bridge.js'] });
+    const target = { tabId, documentIds: [documentId] };
+    await chrome.scripting.executeScript({ target, files: ['model-bridge.js'] });
     const [{ result: extraction }] = await chrome.scripting.executeScript({
-      target: { tabId }, func: selector => globalThis.rerankerModel.sortCardsAlphabetically(selector), args: [cardSelector],
+      target, func: selector => globalThis.rerankerModel.sortCardsAlphabetically(selector), args: [cardSelector],
     });
     if (extraction?.error) throw new Error(extraction.error);
     diagnostics.extraction = extraction;
