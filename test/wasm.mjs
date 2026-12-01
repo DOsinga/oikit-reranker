@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import init, { query_results, rerank_page } from '../dist/wasm/oikit.js';
+import init, { query_results, refine_page, rerank_page } from '../dist/wasm/oikit.js';
 
 await init({ module_or_path: await readFile(new URL('../dist/wasm/oikit_bg.wasm', import.meta.url)) });
 const ul = { tag: 'ul', item_ids: [21, 22, 23], child_count: 4 };
@@ -59,3 +59,39 @@ await assert.rejects(() => rerank_page({
   extractCards: async () => { throw pageError; },
 }), error => error === pageError);
 console.log('WASM agent: selector → extraction tool → rank → verify; missing queries, invalid outcomes, and browser errors handled.');
+
+const conversation = {
+  selector: 'main li',
+  extraction: cards,
+  order: [2, 1],
+  history: [{ question: 'Prefer Cedar', reply: 'Cedar is now first.' }],
+  message: 'Now put Pine first.',
+};
+const chatCalls = [];
+const chatHost = {
+  async extractCards(selector) {
+    assert.equal(selector, conversation.selector);
+    chatCalls.push('extract');
+    return JSON.stringify(cards);
+  },
+  async refineCards(input) {
+    chatCalls.push('refine');
+    const { selector, ...modelContext } = conversation;
+    assert.deepEqual(JSON.parse(input), modelContext);
+    return JSON.stringify({ reply: 'Pine is now first.', order: [1, 2] });
+  },
+};
+const runRefinement = (overrides = {}) => refine_page({ ...chatHost, ...overrides }, JSON.stringify(conversation));
+assert.deepEqual(JSON.parse(await runRefinement()), { reply: 'Pine is now first.', order: [1, 2] });
+assert.deepEqual(chatCalls, ['extract', 'refine', 'extract']);
+assert.deepEqual(JSON.parse(await runRefinement({ refineCards: async () => '{"reply":"There are two trails.","order":null}' })), {
+  reply: 'There are two trails.', order: null,
+});
+await assert.rejects(() => runRefinement({ refineCards: async () => '{"reply":"Pine first","order":[1,1]}' }), /exactly once/);
+await assert.rejects(() => runRefinement({ refineCards: async () => '{"reply":"  ","order":null}' }), /empty reply/);
+await assert.rejects(() => runRefinement({ refineCards: async () => '{"reply":"ok","order":null,"extra":true}' }), /Invalid refinement response/);
+await assert.rejects(() => runRefinement({
+  extractCards: async () => JSON.stringify({ ...cards, query: 'new search' }),
+  refineCards: async () => assert.fail('must not contact the model when the source already changed'),
+}), /query or results changed/);
+console.log('WASM refinement: chat context and pre/post page checks; answer-only and valid rankings accepted, malformed replies rejected.');

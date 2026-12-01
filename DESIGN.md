@@ -35,6 +35,8 @@ Phase 2 expands the candidate set by finding and following the page's “next”
 6. The extension evaluates the extracted results and displays progress.
 7. The page is reranked. Each item may show its rank and a short reason. The extension provides controls to restore the original order and rerun after changing the search on the source site.
 
+After a successful ranking, the panel offers follow-up chat. Each turn uses the original query, the same cards, the current order, and prior chat turns. The model can answer without changing the order or propose a complete new order. The agent checks that the page still matches the original extraction before requesting and applying the reply. Chat is in-memory for the current panel and clears when the user starts a new ranking.
+
 The first version should rank only results already present in the page. It should not automatically navigate, submit forms, or load more results.
 
 ### Failure states
