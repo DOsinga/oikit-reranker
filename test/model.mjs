@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict';
-import { parseRecipeResponse, validateRecipe } from '../extension/model.js';
+import { parseCardSelectorResponse, validateCardSelector } from '../extension/model.js';
 
-const recipe = {
-  containerSelector: 'main > ul',
-  itemSelector: ':scope > li',
-  titleSelector: 'h2',
-  linkSelector: 'a[href]',
-  snippetSelector: null,
-  querySelector: 'h1',
-};
-
-assert.deepEqual(validateRecipe(recipe), recipe);
-assert.deepEqual(parseRecipeResponse({ choices: [{ message: { content: JSON.stringify(recipe) } }] }), recipe);
-assert.deepEqual(parseRecipeResponse({ choices: [{ message: { content: `\`\`\`json\n${JSON.stringify(recipe)}\n\`\`\`` } }] }), recipe);
-assert.throws(() => validateRecipe({ ...recipe, executable: 'alert(1)' }), /Unknown recipe field/);
-assert.throws(() => validateRecipe({ ...recipe, itemSelector: '' }), /Invalid itemSelector/);
-assert.throws(() => parseRecipeResponse({ choices: [{ message: { content: 'not JSON' } }] }), /not valid JSON/);
-console.log('Model recipe: valid JSON accepted; malformed and executable output rejected.');
+assert.deepEqual(validateCardSelector({ cardSelector: '[data-testid="property-card"]' }), {
+  cardSelector: '[data-testid="property-card"]',
+});
+assert.deepEqual(parseCardSelectorResponse({ choices: [{ message: { content: '{"cardSelector":"article.result"}' } }] }), {
+  cardSelector: 'article.result',
+});
+assert.throws(() => validateCardSelector({ cardSelector: 'article', titleSelector: 'h2' }), /only cardSelector/);
+assert.throws(() => validateCardSelector({ cardSelector: '' }), /Invalid cardSelector/);
+assert.throws(() => parseCardSelectorResponse({ choices: [{ message: { content: 'not json' } }] }), /valid JSON/);
+console.log('Model card selector: valid JSON accepted; extra fields and malformed output rejected.');

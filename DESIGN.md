@@ -89,9 +89,9 @@ The service worker handles extension lifecycle work and settings that do not bel
 
 ### Detecting a search-results page
 
-Phase 1 first identifies candidate repeated lists locally using broad structural signals such as child count, linked-child coverage, list roles, and repeated child tags. It then sends a bounded summary to a user-configured model: a stable selector and item count for each candidate, plus up to three compact sample items with scripts, styles, classes, event handlers, and other irrelevant attributes removed. This avoids losing results that occur late in a large page and avoids sending the whole page. The model chooses an actual candidate and returns a declarative extraction recipe with selectors for repeated items, title, link, optional snippet, and associated query. It never returns executable code.
+The first Phase 1 experiment removes scripts, styles, SVG, embedded content, and similar non-content elements from a copy of the page, then sends the remaining HTML to a user-configured model. The model returns exactly one value: a CSS selector matching the repeated search-result cards. Local code does not identify candidate lists or ask for title, link, query, or other field selectors yet.
 
-The recipe is untrusted input. The extension validates its exact schema and selector lengths, then runs it through a fixed, read-only extractor in Chrome's isolated world. The extractor bounds item counts and field lengths, requires every item to have a title and absolute link, and rejects invalid selectors, ambiguous containers, weak field coverage, or a changed document. Model-generated JavaScript is not injected into the page: page content can contain prompt injection, and arbitrary generated code would have access to the site's live DOM and session.
+The selector is untrusted input. The extension validates its type and length, applies it read-only in Chrome's isolated world, and prints the text of every matched card in the debug panel. This experiment is successful when the model reliably identifies the cards on real result pages. More aggressive reduction, structured field extraction, and reranking come later. Model-generated JavaScript is never injected into the page.
 
 Useful model evidence includes:
 

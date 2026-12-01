@@ -103,17 +103,13 @@ try {
   const panel = await attach(panelTarget.targetId);
   const text = selector => `document.querySelector(${JSON.stringify(selector)})?.textContent`;
   const click = selector => `document.querySelector(${JSON.stringify(selector)}).click()`;
-  const recipe = {
-    containerSelector: 'main > ul', itemSelector: ':scope > li', titleSelector: 'h2',
-    linkSelector: 'a[href]', snippetSelector: null, querySelector: 'h1',
-  };
   const extract = async () => evaluate(panel, `(async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['model-bridge.js'] });
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: recipe => globalThis.rerankerModel.extract(recipe),
-      args: [${JSON.stringify(recipe)}],
+      func: selector => globalThis.rerankerModel.extractCards(selector),
+      args: ['main li'],
     });
     return result;
   })()`);
@@ -124,22 +120,21 @@ try {
     const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.rerankerModel.capture() });
     return result;
   })()`);
-  assert.ok(snapshot.candidates.some(candidate => candidate.itemCount === 3 && candidate.samples.length === 3));
-  assert.equal(snapshot.html, undefined);
+  assert.match(snapshot.html, /Pine Trail/);
+  assert.doesNotMatch(snapshot.html, /<script/i);
 
   let extraction = await extract();
-  assert.deepEqual(extraction.results.map(result => result.title), ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
-  assert.equal(extraction.query, 'Search results for “trails”');
+  assert.deepEqual(extraction.texts, ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
 
   await cdp('Page.navigate', { url: `${base}/test/spa.html` }, page);
   await until('client-rendered fixture', async () => await evaluate(page, text('li')) === 'Apple');
   extraction = await extract();
-  assert.deepEqual(extraction.results.map(result => result.title), ['Apple', 'Pear', 'Plum']);
+  assert.deepEqual(extraction.texts, ['Apple', 'Pear', 'Plum']);
   await evaluate(page, click('button'));
   assert.equal(await evaluate(page, text('li')), 'Blueberry');
   extraction = await extract();
-  assert.deepEqual(extraction.results.map(result => result.title), ['Blueberry', 'Raspberry', 'Strawberry']);
-  console.log('Chrome: action opened the side panel and the fixed extractor handled static and SPA result lists.');
+  assert.deepEqual(extraction.texts, ['Blueberry', 'Raspberry', 'Strawberry']);
+  console.log('Chrome: action opened the side panel, captured sanitized HTML, and printed matched card text.');
 } finally {
   chrome.kill();
   await exited;
