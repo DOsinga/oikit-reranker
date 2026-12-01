@@ -201,6 +201,24 @@ try {
   holdRanking = false;
   assert.deepEqual(await ranked(), []);
 
+  const longQuery = 'long query '.repeat(40).trim();
+  const manyCards = Array.from({ length: 60 }, (_, index) => index === 0 ? 'long card '.repeat(100).trim() : `Card ${index + 1}`);
+  await evaluate(page, `
+    document.querySelector('main h1').textContent = ${JSON.stringify(`Search results for “${longQuery}”`)};
+    const list = document.querySelector('main ul');
+    list.replaceChildren(...${JSON.stringify(manyCards)}.map(text => {
+      const card = document.createElement('li');
+      card.textContent = text;
+      return card;
+    }));
+  `);
+  rankingOrder = manyCards.map((_, index) => manyCards.length - index);
+  await submitRank();
+  await until('ranking of every matched card', async () => (await panelStatus()).startsWith('Ranked 60'));
+  assert.equal(rankingRequests.at(-1).data.query, longQuery);
+  assert.deepEqual(cardTexts(rankingRequests.at(-1).data), manyCards);
+  assert.deepEqual(await ranked(), manyCards.toReversed());
+
   await cdp('Page.navigate', { url: `${base}/test/spa.html` }, page);
   const waitForPanelDisabled = () => until('panel disabled after navigation', async () => {
     return evaluate(worker, `(async () => {
@@ -234,7 +252,7 @@ try {
   panel = await openPanel();
   extraction = await extract();
   assert.deepEqual(cardTexts(extraction), ['Blueberry', 'Raspberry', 'Strawberry']);
-  console.log('Chrome: panel displayed a validated ranking, rejected invalid/stale rankings, supported cancellation, skipped ranking without a query, and reopened after navigation.');
+  console.log('Chrome: panel displayed a validated ranking with no input caps, rejected invalid/stale rankings, supported cancellation, skipped ranking without a query, and reopened after navigation.');
 } finally {
   chrome.kill();
   await exited;

@@ -88,11 +88,13 @@ async function inspect(settings, signal) {
     signal.throwIfAborted();
 
     const byId = new Map(extraction.results.map(result => [result.id, result]));
-    matches.replaceChildren(...order.map(id => {
+    const ranked = document.createDocumentFragment();
+    for (const id of order) {
       const item = document.createElement('li');
       item.textContent = byId.get(id).text;
-      return item;
-    }));
+      ranked.append(item);
+    }
+    matches.replaceChildren(ranked);
     diagnostics.order = order;
     showDebug(diagnostics);
     status.textContent = `Ranked ${order.length} results. The source page is unchanged.`;

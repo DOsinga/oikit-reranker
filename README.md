@@ -16,7 +16,7 @@ cargo install wasm-bindgen-cli --version 0.2.128 --locked
 2. Run `python3 -m http.server 8000 --bind 127.0.0.1` at the repo root and open `http://127.0.0.1:8000/extension/sample.html`.
 3. Click the extension's toolbar action.
 4. Enter an OpenAI-compatible chat-completions endpoint, model, and API key, then click **Save and rank active tab**. Chrome asks for access to that provider origin.
-5. The panel displays the detected query and ranked cards. Use **Cancel** to stop during inspection or ranking. If the query is missing or ambiguous, the panel skips the ranking request. The first version supports up to 50 visible cards and sends up to 800 characters of text per card.
+5. The panel displays the detected query and ranked cards. Use **Cancel** to stop during inspection or ranking. If the query is missing or ambiguous, the panel skips the ranking request. The extension sends the full detected query and visible text from every matched card in one ranking request. The configured provider’s request and response limits still apply.
 
 ## Verify
 
