@@ -30,9 +30,6 @@
       "32": "icon-32.png"
     }
   },
-  "side_panel": {
-    "default_path": "panel.html"
-  },
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src https: http://localhost:* http://127.0.0.1:*"
   }
