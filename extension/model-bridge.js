@@ -15,28 +15,31 @@
         const cards = [...document.querySelectorAll(cardSelector)];
         return {
           cardSelector,
-          count: cards.length,
-          texts: cards.map(card => (card.innerText ?? card.textContent ?? '').trim()),
+          fragments: cards.map(card => card.outerHTML),
         };
       } catch (error) {
         return { error: `Invalid card selector: ${error?.message ?? error}` };
       }
     },
 
-    sortCardsAlphabetically(cardSelector) {
+    reorderCards(cardSelector, scores) {
       try {
-        const cards = [...document.querySelectorAll(cardSelector)].map(card => ({
+        const cards = [...document.querySelectorAll(cardSelector)].map((card, index) => ({
           card,
+          score: scores[index],
           text: (card.innerText ?? card.textContent ?? '').trim(),
         }));
+        if (scores.length !== cards.length || scores.some(score => !Number.isFinite(score))) {
+          throw new Error(`Expected ${cards.length} finite scores, received ${scores.length}.`);
+        }
         const markers = cards.map(() => document.createComment('oi-kit-card'));
         cards.forEach(({ card }, index) => card.replaceWith(markers[index]));
-        const sorted = cards.slice().sort((left, right) =>
-          left.text.localeCompare(right.text, undefined, { sensitivity: 'base', numeric: true }));
+        const sorted = cards.slice().sort((left, right) => left.score - right.score);
         markers.forEach((marker, index) => marker.replaceWith(sorted[index].card));
         return {
           cardSelector,
           count: sorted.length,
+          scores: sorted.map(({ score }) => score),
           texts: sorted.map(({ text }) => text),
         };
       } catch (error) {

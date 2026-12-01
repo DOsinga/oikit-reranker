@@ -111,7 +111,7 @@ try {
       func: selector => globalThis.rerankerModel.extractCards(selector),
       args: ['main li'],
     });
-    return result;
+    return result.fragments.map(html => new DOMParser().parseFromString(html, 'text/html').body.textContent.trim());
   })()`);
 
   const snapshot = await evaluate(panel, `(async () => {
@@ -124,7 +124,7 @@ try {
   assert.doesNotMatch(snapshot.html, /<script/i);
 
   let extraction = await extract();
-  assert.deepEqual(extraction.texts, ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
+  assert.deepEqual(extraction, ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
   const reordered = await evaluate(panel, `(async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const [{ result }] = await chrome.scripting.executeScript({
@@ -153,11 +153,11 @@ try {
   });
   panel = await attach(reopenedPanelTarget.targetId);
   extraction = await extract();
-  assert.deepEqual(extraction.texts, ['Apple', 'Pear', 'Plum']);
+  assert.deepEqual(extraction, ['Apple', 'Pear', 'Plum']);
   await evaluate(page, click('button'));
   assert.equal(await evaluate(page, text('li')), 'Blueberry');
   extraction = await extract();
-  assert.deepEqual(extraction.texts, ['Blueberry', 'Raspberry', 'Strawberry']);
+  assert.deepEqual(extraction, ['Blueberry', 'Raspberry', 'Strawberry']);
   console.log('Chrome: action opened the side panel, captured sanitized HTML, and printed matched card text.');
 } finally {
   chrome.kill();
