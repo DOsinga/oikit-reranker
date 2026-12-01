@@ -1,4 +1,5 @@
 import { requestCardSelector, requestRanking } from './model.js';
+import initAgent, { rerank_page } from './wasm/oikit.js';
 
 const form = document.querySelector('#settings');
 const endpoint = document.querySelector('#endpoint');
@@ -53,36 +54,52 @@ async function inspect(settings, signal) {
     diagnostics.snapshot = { url: snapshot.url, title: snapshot.title, htmlLength: snapshot.html.length };
     showDebug(diagnostics);
 
-    status.textContent = `Asking ${settings.model} for the card selector…`;
+    try {
+      await initAgent();
+    } catch (error) {
+      throw new Error(`Could not initialize oi-kit/WASM: ${error?.message ?? error}`, { cause: error });
+    }
     signal.throwIfAborted();
-    const { cardSelector } = await requestCardSelector(settings, snapshot, modelSignal(signal));
-    diagnostics.cardSelector = cardSelector;
-    await ensureActivePage(tabId, snapshot.url);
-    const extract = async () => {
-      const [{ result }] = await chrome.scripting.executeScript({
-        target,
-        func: (selector, url) => globalThis.rerankerModel.extractCards(selector, url),
-        args: [cardSelector, snapshot.url],
-      });
-      return result;
-    };
-    const extraction = await extract();
-    signal.throwIfAborted();
-    if (extraction?.error) throw new Error(extraction.error);
-    diagnostics.extraction = extraction;
-    showDebug(diagnostics);
-    if (!extraction.query) {
+
+    // The agent decides when to call these capabilities and validates their
+    // outputs. Chrome-specific access and provider settings stay in the panel.
+    const outcome = await rerank_page({
+      async selectCards() {
+        signal.throwIfAborted();
+        status.textContent = `Asking ${settings.model} for the card selector…`;
+        const { cardSelector } = await requestCardSelector(settings, snapshot, modelSignal(signal));
+        diagnostics.cardSelector = cardSelector;
+        return cardSelector;
+      },
+      async extractCards(selector) {
+        signal.throwIfAborted();
+        await ensureActivePage(tabId, snapshot.url);
+        const [{ result }] = await chrome.scripting.executeScript({
+          target,
+          func: (selector, url) => globalThis.rerankerModel.extractCards(selector, url),
+          args: [selector, snapshot.url],
+        });
+        signal.throwIfAborted();
+        if (result?.error) throw new Error(result.error);
+        if (!diagnostics.extraction) {
+          diagnostics.extraction = result;
+          showDebug(diagnostics);
+        }
+        return JSON.stringify(result);
+      },
+      async rankCards(input) {
+        signal.throwIfAborted();
+        const extraction = JSON.parse(input);
+        query.textContent = `Search query: ${extraction.query}`;
+        phase = 'Ranking';
+        status.textContent = `Asking ${settings.model} to rank ${extraction.results.length} results…`;
+        return JSON.stringify(await requestRanking(settings, extraction, modelSignal(signal)));
+      },
+    });
+    const { extraction, order } = JSON.parse(outcome);
+    if (!order) {
       status.textContent = 'Could not identify a single search query. Results were not ranked.';
       return;
-    }
-
-    query.textContent = `Search query: ${extraction.query}`;
-    phase = 'Ranking';
-    status.textContent = `Asking ${settings.model} to rank ${extraction.results.length} results…`;
-    const order = await requestRanking(settings, extraction, modelSignal(signal));
-    await ensureActivePage(tabId, snapshot.url);
-    if (JSON.stringify(await extract()) !== JSON.stringify(extraction)) {
-      throw new Error('The query or results changed. Inspect again.');
     }
     await ensureActivePage(tabId, snapshot.url);
     signal.throwIfAborted();

@@ -59,7 +59,7 @@ The extension uses Chrome Manifest V3 and has four main parts.
 
 The side panel is the required extension surface. It shows the detected query, detection status, progress, explanations, restore controls, and the extension-owned combined-results view needed in Phase 2.
 
-The side panel owns the user-visible workflow and model calls while it is open, but does not directly manipulate the page. It sends typed messages to the content script. Model requests are cancelled if the panel closes; Phase 1 does not promise that an interrupted ranking job can resume.
+The side panel owns the UI, provider credentials, and network transport while it is open. It hosts the oi-kit/WASM agent and forwards its read-only tool requests to the content script; it does not directly manipulate the page. Model requests are cancelled if the panel closes; Phase 1 does not promise that an interrupted ranking job can resume.
 
 ### Content script
 
@@ -79,7 +79,7 @@ It should keep stable runtime IDs for candidate elements rather than passing DOM
 
 The oi-kit module runs in an extension-controlled context allowed by the Manifest V3 content security policy. The exact generated API and runtime location should be settled with a small build spike before the rest of the extension is built.
 
-Its responsibilities are page querying and structural interpretation, not final ranking. Inputs should be a bounded, sanitized page representation rather than arbitrary executable page content. Outputs should reference elements through stable IDs and include confidence or evidence where the oi-kit API supports it.
+The WASM agent orchestrates the workflow; it does not read the DOM or score cards itself. The isolated-world bridge reads the live page, and the provider evaluates relevance. The panel exposes only those fixed capabilities to WASM. A selector is data, never executable code.
 
 ### Background service worker
 

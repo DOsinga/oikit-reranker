@@ -1,6 +1,6 @@
 # oi-kit Reranker
 
-A Chrome extension for reranking search results. It asks a user-configured OpenAI-compatible model to identify result cards in a reduced copy of the active page. A read-only extractor collects their visible text and recovers the original query from an explicit results heading or a visible search field. The model ranks those cards against the query, with a default preference for comparable organic results. The side panel displays the ranked card text; the source page stays unchanged. Chat refinement, fetching linked pages, and following pagination are not included. See [DESIGN.md](DESIGN.md) for the product plan and [SPIKE.md](SPIKE.md) for Milestone 0 findings.
+A Chrome extension for reranking search results. The side panel runs the oi-kit agent in WebAssembly. The agent asks a user-configured OpenAI-compatible model to identify result cards in a reduced copy of the active page. A read-only tool collects their visible text and recovers the original query from an explicit results heading or a visible search field. The model ranks those cards against the query, with a default preference for comparable organic results. The side panel displays the ranked card text; the source page stays unchanged. Chat refinement, fetching linked pages, and following pagination are not included. See [DESIGN.md](DESIGN.md) for the product plan and [SPIKE.md](SPIKE.md) for Milestone 0 findings.
 
 ## Build and try it
 
@@ -25,4 +25,4 @@ npm test  # Node 22+, after ./build.sh
 CHROME='/path/to/Chrome for Testing executable' node test/chrome.mjs
 ```
 
-The Chrome smoke test uses a temporary profile and a loopback-only fixture server with a mock model; no live provider or credentials are needed. It needs a desktop session and a recent Chrome for Testing with `Extensions.triggerAction` support (verified on 158).
+The Chrome smoke test exercises the live WASM agent, including its initialization failure path. It uses a temporary profile and a loopback-only fixture server with a mock model; no live provider or credentials are needed. It needs a desktop session and a recent Chrome for Testing with `Extensions.triggerAction` support (verified on 158).

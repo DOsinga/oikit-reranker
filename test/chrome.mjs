@@ -12,12 +12,14 @@ const executable = process.env.CHROME;
 if (!executable) throw new Error('Set CHROME to the Chrome for Testing executable.');
 const staticPage = await readFile(new URL('../extension/sample.html', import.meta.url));
 const spaPage = await readFile(new URL('./spa.html', import.meta.url));
+let providerRequests = 0;
 const rankingRequests = [];
 let rankingOrder = [3, 1, 2];
 let holdRanking = false;
 let respondToRanking;
 const server = createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/chat/completions') {
+    providerRequests++;
     let body = '';
     for await (const chunk of req) body += chunk;
     const { messages } = JSON.parse(body);
@@ -168,6 +170,21 @@ try {
   `);
   const panelStatus = () => evaluate(panel, text('#status'));
   const ranked = () => evaluate(panel, `[...document.querySelectorAll('#matches li')].map(li => li.textContent)`);
+  // Disable WASM instantiation until the first submission fails. A JS-only
+  // fallback would contact the mock model and fail these assertions.
+  await evaluate(panel, `
+    globalThis.restoreWasm = (() => {
+      const { instantiate, instantiateStreaming } = WebAssembly;
+      WebAssembly.instantiate = WebAssembly.instantiateStreaming = async () => { throw new Error('WASM blocked by fixture'); };
+      return () => Object.assign(WebAssembly, { instantiate, instantiateStreaming });
+    })();
+    true;
+  `);
+  await submitRank();
+  await until('WASM initialization failure', async () => (await panelStatus()).includes('Could not initialize oi-kit/WASM'));
+  assert.equal(providerRequests, 0);
+  assert.deepEqual(await ranked(), []);
+  await evaluate(panel, 'restoreWasm(); true');
   await submitRank();
   await until('a rendered ranking', async () => (await panelStatus()).startsWith('Ranked 3'));
   assert.match(rankingRequests[0].prompt, /prefer comparable organic results/);
@@ -252,7 +269,7 @@ try {
   panel = await openPanel();
   extraction = await extract();
   assert.deepEqual(cardTexts(extraction), ['Blueberry', 'Raspberry', 'Strawberry']);
-  console.log('Chrome: panel displayed a validated ranking with no input caps, rejected invalid/stale rankings, supported cancellation, skipped ranking without a query, and reopened after navigation.');
+  console.log('Chrome: panel loaded oi-kit/WASM and displayed a validated ranking with no input caps, rejected invalid/stale rankings, supported cancellation, skipped ranking without a query, and reopened after navigation.');
 } finally {
   chrome.kill();
   await exited;
