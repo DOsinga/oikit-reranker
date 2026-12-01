@@ -1,6 +1,25 @@
 (() => {
   const REMOVED_ELEMENTS = 'script, style, noscript, iframe, object, embed, svg, canvas';
-  const state = globalThis.rerankerState ??= { runs: new Map() };
+  const SEARCH_FIELDS = 'input[type="search"], input[role="searchbox"], textarea[role="searchbox"], [role="search"] input[type="text"], [role="search"] input:not([type]), [role="search"] textarea';
+  const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible';
+  const state = globalThis.rerankerState ??= {};
+
+  function findQuery(cards) {
+    const main = cards[0].closest('main, [role="main"]');
+    const scope = main && cards.every(card => main.contains(card)) ? main : document;
+    // Prefer a submitted query stated in a results heading over an in-progress edit.
+    const headlines = [...scope.querySelectorAll('h1, h2, [role="heading"]')]
+      .filter(heading => visible(heading) && !cards.some(card => card.contains(heading)))
+      .map(heading => heading.innerText.trim().match(/^\s*(?:(?:search\s+)?results\s+for|you\s+searched\s+for)\s*:?\s+(.+)$/i)?.[1])
+      .filter(Boolean)
+      .map(text => text.replace(/^(?:“(.*)”|"(.*)")$/, (_, curly, straight) => curly ?? straight).trim());
+    const queries = root => [...root.querySelectorAll(SEARCH_FIELDS)]
+      .filter(field => ['search', 'text', 'textarea'].includes(field.type) && visible(field) && !cards.some(card => card.contains(field)))
+      .map(field => field.value.trim());
+    const local = headlines.length || scope === document ? [] : queries(scope);
+    const distinct = [...new Set((headlines.length ? headlines : local.length ? local : queries(document)).filter(Boolean))];
+    return distinct.length === 1 ? distinct[0] : null;
+  }
 
   globalThis.rerankerModel = {
     capture() {
@@ -11,51 +30,47 @@
       return { url: location.href, title: document.title, html: clone.outerHTML };
     },
 
-    prepareCards(cardSelector) {
+    extractCards(cardSelector) {
+      if (state.prepared?.cardSelector === cardSelector
+          && state.prepared.cards.every(card => card.isConnected)
+          && state.prepared.markers.every(marker => marker.isConnected)) {
+        return state.prepared.extraction;
+      }
+      state.prepared?.markers.forEach(marker => marker.remove());
+      let cards;
       try {
-        const cards = [...document.querySelectorAll(cardSelector)];
-        const markers = cards.map(() => document.createComment('oi-kit-card'));
-        cards.forEach((card, index) => card.before(markers[index]));
-        const runId = crypto.randomUUID();
-        state.runs.set(runId, {
-          cardSelector,
-          cards,
-          markers,
-          texts: cards.map(card => (card.innerText ?? card.textContent ?? '').trim()),
-        });
-        return { runId, fragments: cards.map(card => card.outerHTML) };
+        cards = [...document.querySelectorAll(cardSelector)].filter(visible);
       } catch (error) {
         return { error: `Invalid card selector: ${error?.message ?? error}` };
       }
+      if (!cards.length) return { error: 'The selector matched no visible result cards.' };
+      const results = cards.map((card, index) => ({
+        id: index + 1,
+        text: card.innerText?.trim() ?? '',
+      }));
+      if (results.some(result => !result.text)) return { error: 'Some result cards have no readable text.' };
+      const markers = cards.map(() => document.createComment('oi-kit-card'));
+      cards.forEach((card, index) => card.before(markers[index]));
+      const extraction = { query: findQuery(cards), results };
+      state.prepared = { cardSelector, cards, markers, extraction };
+      return extraction;
     },
 
-    reorderCards(runId, scores) {
-      try {
-        const run = state.runs.get(runId);
-        if (!run) throw new Error('The prepared cards are no longer available.');
-        if (!Array.isArray(scores) || scores.length !== run.cards.length || scores.some(score => !Number.isFinite(score))) {
-          throw new Error(`Expected ${run.cards.length} finite scores, received ${scores?.length ?? 0}.`);
-        }
-        if (run.cards.some(card => !card.isConnected) || run.markers.some(marker => !marker.isConnected)) {
-          throw new Error('The page changed while the cards were being scored.');
-        }
-        const sorted = run.cards.map((card, index) => ({
-          card,
-          score: scores[index],
-          text: run.texts[index],
-        })).sort((left, right) => right.score - left.score);
-        run.cards.forEach(card => card.remove());
-        run.markers.forEach((marker, index) => marker.replaceWith(sorted[index].card));
-        state.runs.delete(runId);
-        return {
-          cardSelector: run.cardSelector,
-          count: sorted.length,
-          scores: sorted.map(({ score }) => score),
-          texts: sorted.map(({ text }) => text),
-        };
-      } catch (error) {
-        return { error: `Could not reorder cards: ${error?.message ?? error}` };
+    reorderCards(order) {
+      const prepared = state.prepared;
+      if (!prepared) return { error: 'No result cards have been prepared.' };
+      if (prepared.cards.some(card => !card.isConnected) || prepared.markers.some(marker => !marker.isConnected)) {
+        return { error: 'The page changed while the cards were being ranked.' };
       }
+      const expected = prepared.cards.map((_, index) => index + 1);
+      if (!Array.isArray(order) || order.length !== expected.length
+          || [...order].sort((left, right) => left - right).some((id, index) => id !== expected[index])) {
+        return { error: 'The ranking is not a permutation of the result-card IDs.' };
+      }
+      const ranked = order.map(id => prepared.cards[id - 1]);
+      prepared.cards.forEach(card => card.remove());
+      prepared.markers.forEach((marker, index) => marker.after(ranked[index]));
+      return { count: ranked.length };
     },
   };
 })();

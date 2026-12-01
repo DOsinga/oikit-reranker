@@ -2,6 +2,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/model.mjs && node test/wasm.mjs"
+    "test": "node test/transport.mjs && node test/wasm.mjs"
   }
 }

@@ -146,3 +146,8 @@ pub async fn query_results(input: String) -> Result<String, JsValue> {
 fn js_error(err: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&err.to_string())
 }
+
+#[cfg(target_arch = "wasm32")]
+mod prompts;
+#[cfg(target_arch = "wasm32")]
+mod ranking;

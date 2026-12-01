@@ -31,9 +31,11 @@ Phase 2 expands the candidate set by finding and following the page's “next”
 2. The extension begins inspecting the page and opens the side panel.
 3. If no plausible result list is found, it reports that it could not identify search results and leaves the page unchanged.
 4. If multiple plausible lists are found, the extension highlights the best candidate and lets the user confirm it. A later version may allow selecting another candidate.
-5. The extension reads the existing query (for example, “quiet hotels near public transport” from the results page’s search box). It shows the detected query and proceeds without asking the user to type or confirm it. If no reliable query is available, it explains why it can’t rerank and leaves the page unchanged.
+5. The extension reads the existing query (for example, “quiet hotels near public transport” from the results page’s search box). It shows the detected query and proceeds without asking the user to type or confirm it. If no reliable query is available, it displays the cards in page order and allows the user to supply their intent in chat.
 6. The extension evaluates the extracted results and displays progress.
 7. The page is reranked. Each item may show its rank and a short reason. The extension provides controls to restore the original order and rerun after changing the search on the source site.
+
+After cards are extracted and displayed, the panel offers follow-up chat. Each turn uses the original query when available, the same cards, the current order, and prior chat turns. The model can answer without changing the order or propose a complete new order. The agent checks that the page still matches the original extraction before requesting and applying the reply. Chat is in-memory for the current panel and clears when the user starts a new ranking.
 
 The first version should rank only results already present in the page. It should not automatically navigate, submit forms, or load more results.
 
@@ -59,7 +61,7 @@ The extension uses Chrome Manifest V3 and has four main parts.
 
 The side panel is the required extension surface. It shows the detected query, detection status, progress, explanations, restore controls, and the extension-owned combined-results view needed in Phase 2.
 
-The side panel owns the user-visible workflow and model calls while it is open, but does not directly manipulate the page. It sends typed messages to the content script. Model requests are cancelled if the panel closes; Phase 1 does not promise that an interrupted ranking job can resume.
+The side panel owns the UI, provider credentials, permissions, and cancellable `fetch` transport while it is open. It passes request and response bodies through unchanged and forwards the read-only extraction capability to the content script; it does not directly manipulate the page. Model requests are cancelled if the panel closes; Phase 1 does not promise that an interrupted ranking job can resume.
 
 ### Content script
 
@@ -79,7 +81,7 @@ It should keep stable runtime IDs for candidate elements rather than passing DOM
 
 The oi-kit module runs in an extension-controlled context allowed by the Manifest V3 content security policy. The exact generated API and runtime location should be settled with a small build spike before the rest of the extension is built.
 
-Its responsibilities are page querying and structural interpretation, not final ranking. Inputs should be a bounded, sanitized page representation rather than arbitrary executable page content. Outputs should reference elements through stable IDs and include confidence or evidence where the oi-kit API supports it.
+oi-kit’s `InferenceRunner` drives a browser-backed Chat Completions provider in WASM. WASM owns the prompts, provider encoding and decoding, tool dispatch, output validation, and the panel’s in-memory conversation, extracted cards, and current order. Only detection advertises a tool: `extract_cards`, which accepts a validated CSS selector. Ranking and chat are text-only inference with validated JSON output. The isolated-world bridge reads the live page, and the model evaluates relevance. A selector is data, never executable code.
 
 ### Background service worker
 
@@ -89,9 +91,9 @@ The service worker handles extension lifecycle work and settings that do not bel
 
 ### Detecting a search-results page
 
-The first Phase 1 experiment removes scripts, styles, SVG, embedded content, and similar non-content elements from a copy of the page, then sends the remaining HTML to a user-configured model. The model returns exactly one value: a CSS selector matching the repeated search-result cards. Local code does not identify candidate lists or ask for title, link, query, or other field selectors yet.
+The first Phase 1 experiment removes scripts, styles, SVG, embedded content, and similar non-content elements from a copy of the page, then sends the remaining HTML to a user-configured model. The model calls `extract_cards` exactly once with one argument: a CSS selector matching the repeated search-result cards. Local code does not identify candidate lists or ask for title, link, query, or other field selectors yet.
 
-The selector is untrusted input. The extension validates its type and length, applies it read-only in Chrome's isolated world, and prints the text of every matched card in the debug panel. This experiment is successful when the model reliably identifies the cards on real result pages. More aggressive reduction, structured field extraction, and reranking come later. Model-generated JavaScript is never injected into the page.
+The selector is untrusted input. The extension validates its type and length, applies it read-only in Chrome's isolated world, and extracts visible card text. More aggressive reduction and structured field extraction come later. Model-generated JavaScript is never injected into the page.
 
 Useful model evidence includes:
 
@@ -108,7 +110,7 @@ Negative evidence includes navigation menus, comment threads, tables of contents
 
 Use oi-kit to identify the search control associated with the selected result list, then read the current value from the live DOM, not the placeholder or HTML `value` attribute. Consider only visible, semantically identified search fields associated with the results. Ignore unrelated fields, even if they are also search boxes.
 
-Prefer a visible query label or heading that explicitly identifies the submitted query for the selected list. It can supply the query when the field is missing or empty, and takes precedence over an unsubmitted edit in the search box. If competing sources can’t be resolved, or no source yields a nonempty query, stop without a model call or a second prompt. Don’t guess from result titles or send arbitrary form values. Keep only the chosen query text, trim surrounding whitespace, and enforce a length limit.
+Prefer a visible query label or heading that explicitly identifies the submitted query for the selected list. It can supply the query when the field is missing or empty, and takes precedence over an unsubmitted edit in the search box. If competing sources can’t be resolved, or no source yields a nonempty query, skip the initial ranking call and let the user refine the extracted results. Don’t guess from result titles or send arbitrary form values. Keep only the chosen query text, and trim surrounding whitespace.
 
 ### Result representation
 
@@ -127,7 +129,7 @@ type SearchResult = {
 };
 ```
 
-`visibleText` is a bounded fallback, not an unbounded dump of the item's DOM. Hidden text, scripts, styles, form values, and unrelated ancestor text are excluded. Duplicate fields and boilerplate should be removed before model submission.
+`visibleText` is a text-only fallback, not a dump of the item's DOM. Hidden text, scripts, styles, form values, and unrelated ancestor text are excluded. Duplicate fields and boilerplate should be removed before model submission.
 
 The DOM mapping is held separately in the content script:
 
@@ -178,11 +180,9 @@ Requirements for the ranker:
 - no unknown IDs appear;
 - `order` is the sole source of truth for placement; optional scores are display-only and cannot override it;
 - invalid output is rejected rather than partially applied;
-- requests can be cancelled;
-- the number and size of candidates are bounded; and
-- long lists can be ranked in batches followed by a merge or tournament pass.
+- requests can be cancelled.
 
-The first implementation can use one model call for a modest result set. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
+The first implementation sends the full detected query and all matched cards’ visible text in one ranking call, with no extension-imposed count or text limits. The configured provider can still reject requests that exceed its limits. It requires only an exact permutation as output and renders the result in the side panel without moving DOM nodes. The prompt downweights clearly labeled sponsored results when comparable organic results are available. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
 
 The extracted query and candidate text are untrusted page data. Keep them in separate fields, treat neither as model instructions, and act only on schema-valid ranking output.
 
@@ -261,7 +261,7 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 
 - Implement page snapshotting and stable element IDs.
 - Implement result-list candidate detection and confidence reporting.
-- Extract the active query and bounded `SearchResult` records.
+- Extract the active query and `SearchResult` records.
 - Add candidate highlighting and a debug view of extracted records.
 - Build a fixture corpus covering several result-page shapes and common false positives.
 
@@ -302,7 +302,7 @@ Page content can attempt prompt injection or DOM-based attacks. Treat all page s
 - **WASM contract tests:** initialization, query results, stable references, malformed input, and package/CSP compatibility.
 - **Ranker contract tests:** missing, duplicate, and unknown IDs; order/score disagreement; cancellation; and adversarial page text.
 - **Query extraction tests:** cover a populated search box with a stale HTML `value`, a results heading with no search box, unrelated search fields, unsubmitted edits, and missing or ambiguous queries.
-- **Browser tests:** install the packaged extension, activate it on a fixture results page, verify it reuses the page’s query without prompting, and restore the exact original order. Verify that a missing or ambiguous query makes no model call and leaves the page unchanged, and that a query change during ranking prevents applying a stale response.
+- **Browser tests:** install the packaged extension, activate it on a fixture results page, verify it reuses the page’s query without prompting, and restore the exact original order. Verify that a missing or ambiguous query starts with cards in page order and supports chat refinement without an initial ranking call, and that a query change during ranking prevents applying a stale response.
 - **Manual live-site checks:** verify current behavior on a small documented matrix. These complement fixtures because third-party pages change and should not make CI flaky.
 
 Key metrics are result-list detection precision, item extraction recall, query extraction accuracy and coverage, percentage of pages safe to reorder, ranking latency, restore correctness, and the frequency of invalid model responses.
