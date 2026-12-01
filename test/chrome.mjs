@@ -118,6 +118,15 @@ try {
     return result;
   })()`);
 
+  const snapshot = await evaluate(panel, `(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['model-bridge.js'] });
+    const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => globalThis.rerankerModel.capture() });
+    return result;
+  })()`);
+  assert.ok(snapshot.candidates.some(candidate => candidate.itemCount === 3 && candidate.samples.length === 3));
+  assert.equal(snapshot.html, undefined);
+
   let extraction = await extract();
   assert.deepEqual(extraction.results.map(result => result.title), ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
   assert.equal(extraction.query, 'Search results for “trails”');
