@@ -1683,6 +1683,8 @@ dependencies = [
 name = "oikit-reranker-spike"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "chrono",
  "oi-kit-agent",
  "oi-kit-provider-types",
