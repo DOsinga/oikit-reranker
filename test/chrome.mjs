@@ -1,7 +1,7 @@
 // Run against Chrome for Testing, using an isolated profile and a local fixture server.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,13 +12,42 @@ const executable = process.env.CHROME;
 if (!executable) throw new Error('Set CHROME to the Chrome for Testing executable.');
 const staticPage = await readFile(new URL('../extension/sample.html', import.meta.url));
 const spaPage = await readFile(new URL('./spa.html', import.meta.url));
-const server = createServer((req, res) => {
+const rankingRequests = [];
+let rankingOrder = [3, 1, 2];
+let holdRanking = false;
+let respondToRanking;
+const server = createServer(async (req, res) => {
+  if (req.method === 'POST' && req.url === '/chat/completions') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { messages } = JSON.parse(body);
+    const data = JSON.parse(messages[1].content);
+    const respond = output => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] }));
+    };
+    if (data.page) respond({ cardSelector: 'main li' });
+    else {
+      rankingRequests.push({ prompt: messages[0].content, data });
+      if (holdRanking) respondToRanking = () => respond({ order: rankingOrder });
+      else respond({ order: rankingOrder });
+    }
+    return;
+  }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.end(req.url.startsWith('/test/spa.html') ? spaPage : staticPage);
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 const profile = await mkdtemp(join(tmpdir(), 'oikit-chrome-'));
+// Pregrant only the loopback mock origin in a temporary copy; no permission
+// prompt automation or changes to the shipped extension are needed.
+const packed = join(profile, 'extension');
+await cp(fileURLToPath(new URL('../dist', import.meta.url)), packed, { recursive: true });
+const manifestPath = join(packed, 'manifest.json');
+const manifest = JSON.parse(await readFile(manifestPath));
+manifest.host_permissions = ['http://localhost/*'];
+await writeFile(manifestPath, JSON.stringify(manifest));
 const chrome = spawn(executable, [
   `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
   '--no-first-run', '--no-default-browser-check', 'about:blank',
@@ -69,7 +98,7 @@ async function attach(targetId) {
 
 async function evaluate(session, expression) {
   const { result, exceptionDetails } = await cdp('Runtime.evaluate', {
-    expression, returnByValue: true, awaitPromise: true,
+    expression, returnByValue: true, awaitPromise: true, userGesture: true,
   }, session);
   if (exceptionDetails) throw new Error(result.description ?? exceptionDetails.text);
   return result.value;
@@ -77,7 +106,7 @@ async function evaluate(session, expression) {
 
 try {
   const { id: extensionId } = await cdp('Extensions.loadUnpacked', {
-    path: fileURLToPath(new URL('../dist', import.meta.url)),
+    path: packed,
   });
   const { targetId } = await cdp('Target.createTarget', { url: `${base}/` });
   const page = await attach(targetId);
@@ -89,18 +118,21 @@ try {
     return targetInfos.find(info => info.url === `chrome-extension://${extensionId}/worker.js`);
   });
   const worker = await attach(workerTarget.targetId);
-  await until('action listener', () => evaluate(worker, 'chrome.action?.onClicked.hasListeners()'));
+  await until('action listener', () => evaluate(worker, 'globalThis.chrome?.action?.onClicked.hasListeners()'));
   const { targetInfos: tabs } = await cdp('Target.getTargets', { filter: [{ type: 'tab' }] });
   const tabTarget = tabs.find(info => info.url === `${base}/`);
   assert.ok(tabTarget, 'Could not locate fixture tab target');
 
-
-  await cdp('Extensions.triggerAction', { id: extensionId, targetId: tabTarget.targetId });
-  const panelTarget = await until('toolbar action to open the real side panel', async () => {
+  const findPanel = async () => {
     const { targetInfos } = await cdp('Target.getTargets');
     return targetInfos.find(info => info.url === `chrome-extension://${extensionId}/panel.html`);
-  });
-  let panel = await attach(panelTarget.targetId);
+  };
+  const openPanel = async () => {
+    await cdp('Extensions.triggerAction', { id: extensionId, targetId: tabTarget.targetId });
+    const panelTarget = await until('toolbar action to open the real side panel', findPanel);
+    return attach(panelTarget.targetId);
+  };
+  let panel = await openPanel();
   const text = selector => `document.querySelector(${JSON.stringify(selector)})?.textContent`;
   const click = selector => `document.querySelector(${JSON.stringify(selector)}).click()`;
   const extract = async () => evaluate(panel, `(async () => {
@@ -108,8 +140,8 @@ try {
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['model-bridge.js'] });
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: selector => globalThis.rerankerModel.extractCards(selector),
-      args: ['main li'],
+      func: (selector, url) => globalThis.rerankerModel.extractCards(selector, url),
+      args: ['main li', tab.url],
     });
     return result;
   })()`);
@@ -123,31 +155,86 @@ try {
   assert.match(snapshot.html, /Pine Trail/);
   assert.doesNotMatch(snapshot.html, /<script/i);
 
+  const cardTexts = extraction => extraction.results.map(result => result.text);
+  await evaluate(page, `document.querySelector('input[type=search]').value = 'unsubmitted edit'`);
   let extraction = await extract();
-  assert.deepEqual(extraction.texts, ['Pine Trail', 'Cedar Trail', 'Birch Trail']);
+  assert.equal(extraction.query, 'trails');
+  const original = ['Pine Trail', 'Cedar Trail\nSponsored', 'Birch Trail'];
+  assert.deepEqual(cardTexts(extraction), original);
+  const submitRank = () => evaluate(panel, `
+    document.querySelector('#endpoint').value = ${JSON.stringify(`http://localhost:${server.address().port}/chat/completions`)};
+    document.querySelector('#model').value = 'fixture-model';
+    document.querySelector('#settings').requestSubmit();
+  `);
+  const panelStatus = () => evaluate(panel, text('#status'));
+  const ranked = () => evaluate(panel, `[...document.querySelectorAll('#matches li')].map(li => li.textContent)`);
+  await submitRank();
+  await until('a rendered ranking', async () => (await panelStatus()).startsWith('Ranked 3'));
+  assert.match(rankingRequests[0].prompt, /prefer comparable organic results/);
+  assert.deepEqual(rankingRequests[0].data, extraction);
+  assert.deepEqual(await ranked(), [original[2], original[0], original[1]]);
+  assert.deepEqual(cardTexts(await extract()), original);
+
+  rankingOrder = [3, 1, 1];
+  await submitRank();
+  await until('invalid order to be rejected', async () => (await panelStatus()).includes('exactly once'));
+  assert.deepEqual(await ranked(), []);
+
+  rankingOrder = [3, 1, 2];
+  holdRanking = true;
+  await submitRank();
+  await until('pending ranking', () => respondToRanking);
+  await evaluate(page, `document.querySelector('main h1').textContent = 'Search results for “parks”'`);
+  respondToRanking();
+  respondToRanking = undefined;
+  holdRanking = false;
+  await until('stale ranking to be rejected', async () => (await panelStatus()).includes('query or results changed'));
+  assert.deepEqual(await ranked(), []);
+
+  holdRanking = true;
+  await submitRank();
+  await until('pending ranking to cancel', () => respondToRanking);
+  await evaluate(panel, click('#cancel'));
+  await until('cancelled ranking', async () => (await panelStatus()) === 'Ranking cancelled.');
+  respondToRanking();
+  respondToRanking = undefined;
+  holdRanking = false;
+  assert.deepEqual(await ranked(), []);
 
   await cdp('Page.navigate', { url: `${base}/test/spa.html` }, page);
-  await until('panel disabled after navigation', async () => {
+  const waitForPanelDisabled = () => until('panel disabled after navigation', async () => {
     return evaluate(worker, `(async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       return (await chrome.sidePanel.getOptions({ tabId: tab.id })).enabled === false;
     })()`);
   });
+  await waitForPanelDisabled();
   await until('client-rendered fixture', async () => await evaluate(page, text('li')) === 'Apple');
 
-  await cdp('Extensions.triggerAction', { id: extensionId, targetId: tabTarget.targetId });
-  const reopenedPanelTarget = await until('toolbar action to reopen the panel for the new page', async () => {
-    const { targetInfos } = await cdp('Target.getTargets');
-    return targetInfos.find(info => info.url === `chrome-extension://${extensionId}/panel.html`);
-  });
-  panel = await attach(reopenedPanelTarget.targetId);
+  await until('old panel to close', async () => !await findPanel());
+  panel = await openPanel();
   extraction = await extract();
-  assert.deepEqual(extraction.texts, ['Apple', 'Pear', 'Plum']);
+  assert.deepEqual(cardTexts(extraction), ['Apple', 'Pear', 'Plum']);
+  assert.equal(extraction.query, null);
+  const beforeMissing = rankingRequests.length;
+  await submitRank();
+  await until('no query message', async () => (await panelStatus()).includes('single search query'));
+  assert.equal(rankingRequests.length, beforeMissing);
+  await evaluate(page, `
+    document.querySelector('main').insertAdjacentHTML('afterbegin', '<input type="search" value="stale"><input type="search" hidden value="ignore">');
+    document.querySelector('input[type=search]').value = 'fruit';
+  `);
+  assert.equal((await extract()).query, 'fruit');
+  await evaluate(page, `document.querySelector('main').insertAdjacentHTML('afterbegin', '<input type="search" value="vegetables">')`);
+  assert.equal((await extract()).query, null);
   await evaluate(page, click('button'));
   assert.equal(await evaluate(page, text('li')), 'Blueberry');
+  await waitForPanelDisabled();
+  await until('old panel to close after SPA navigation', async () => !await findPanel());
+  panel = await openPanel();
   extraction = await extract();
-  assert.deepEqual(extraction.texts, ['Blueberry', 'Raspberry', 'Strawberry']);
-  console.log('Chrome: action opened the side panel, captured sanitized HTML, and printed matched card text.');
+  assert.deepEqual(cardTexts(extraction), ['Blueberry', 'Raspberry', 'Strawberry']);
+  console.log('Chrome: panel displayed a validated ranking, rejected invalid/stale rankings, supported cancellation, skipped ranking without a query, and reopened after navigation.');
 } finally {
   chrome.kill();
   await exited;

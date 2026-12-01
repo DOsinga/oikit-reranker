@@ -91,7 +91,7 @@ The service worker handles extension lifecycle work and settings that do not bel
 
 The first Phase 1 experiment removes scripts, styles, SVG, embedded content, and similar non-content elements from a copy of the page, then sends the remaining HTML to a user-configured model. The model returns exactly one value: a CSS selector matching the repeated search-result cards. Local code does not identify candidate lists or ask for title, link, query, or other field selectors yet.
 
-The selector is untrusted input. The extension validates its type and length, applies it read-only in Chrome's isolated world, and prints the text of every matched card in the debug panel. This experiment is successful when the model reliably identifies the cards on real result pages. More aggressive reduction, structured field extraction, and reranking come later. Model-generated JavaScript is never injected into the page.
+The selector is untrusted input. The extension validates its type and length, applies it read-only in Chrome's isolated world, and extracts bounded visible card text. More aggressive reduction and structured field extraction come later. Model-generated JavaScript is never injected into the page.
 
 Useful model evidence includes:
 
@@ -182,7 +182,7 @@ Requirements for the ranker:
 - the number and size of candidates are bounded; and
 - long lists can be ranked in batches followed by a merge or tournament pass.
 
-The first implementation can use one model call for a modest result set. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
+The first implementation uses one ranking call for up to 50 cards, sending a separate query field and card IDs with bounded visible text. It requires only an exact permutation as output and renders the result in the side panel without moving DOM nodes. The prompt downweights clearly labeled sponsored results when comparable organic results are available. Before choosing pairwise comparison, pointwise scoring, or listwise ranking for larger sets, we should measure quality, latency, and cost on representative pages. The model prompt and output schema should be versioned and tested independently from page extraction.
 
 The extracted query and candidate text are untrusted page data. Keep them in separate fields, treat neither as model instructions, and act only on schema-valid ranking output.
 

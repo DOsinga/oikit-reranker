@@ -1,6 +1,6 @@
 # oi-kit Reranker
 
-A Chrome extension for reranking search results using oi-kit. The current **Milestone 1** build lets the user configure an OpenAI-compatible provider and model. It sends a reduced page snapshot to the model, validates the returned declarative extraction recipe, and runs that recipe through a fixed read-only extractor. It does not inject model-generated JavaScript, rerank results, or change the page yet. See [DESIGN.md](DESIGN.md) for the product plan and [SPIKE.md](SPIKE.md) for Milestone 0 findings.
+A Chrome extension for reranking search results. It asks a user-configured OpenAI-compatible model to identify result cards in a reduced copy of the active page. A read-only extractor collects their visible text and recovers the original query from an explicit results heading or a visible search field. The model ranks those cards against the query, with a default preference for comparable organic results. The side panel displays the ranked card text; the source page stays unchanged. Chat refinement, fetching linked pages, and following pagination are not included. See [DESIGN.md](DESIGN.md) for the product plan and [SPIKE.md](SPIKE.md) for Milestone 0 findings.
 
 ## Build and try it
 
@@ -15,14 +15,14 @@ cargo install wasm-bindgen-cli --version 0.2.128 --locked
 1. In `chrome://extensions`, enable Developer mode and **Load unpacked** → `dist/`.
 2. Run `python3 -m http.server 8000 --bind 127.0.0.1` at the repo root and open `http://127.0.0.1:8000/extension/sample.html`.
 3. Click the extension's toolbar action.
-4. Enter an OpenAI-compatible chat-completions endpoint, model, and API key, then click **Save and inspect active tab**. Chrome asks for access to that provider origin.
-5. The panel should display the model-extracted query and result links. The page itself remains unchanged.
+4. Enter an OpenAI-compatible chat-completions endpoint, model, and API key, then click **Save and rank active tab**. Chrome asks for access to that provider origin.
+5. The panel displays the detected query and ranked cards. Use **Cancel** to stop during inspection or ranking. If the query is missing or ambiguous, the panel skips the ranking request. The first version supports up to 50 visible cards and sends up to 800 characters of text per card.
 
 ## Verify
 
 ```sh
-node test/wasm.mjs  # Node 22+, after ./build.sh
+npm test  # Node 22+, after ./build.sh
 CHROME='/path/to/Chrome for Testing executable' node test/chrome.mjs
 ```
 
-The Chrome smoke test uses a temporary profile and a loopback-only fixture server. It needs a desktop session and a recent Chrome for Testing with `Extensions.triggerAction` support (verified on 158).
+The Chrome smoke test uses a temporary profile and a loopback-only fixture server with a mock model; no live provider or credentials are needed. It needs a desktop session and a recent Chrome for Testing with `Extensions.triggerAction` support (verified on 158).
