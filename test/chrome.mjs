@@ -205,6 +205,8 @@ try {
   assert.match(rankingRequests[0].prompt, /prefer comparable organic results/);
   assert.deepEqual(rankingRequests[0].data, extraction);
   assert.deepEqual(await ranked(), [original[2], original[0], original[1]]);
+  assert.deepEqual(await evaluate(page, `[...document.querySelectorAll('main li')].map(card => card.textContent)`),
+    [original[2], original[0], original[1]]);
   assert.deepEqual(cardTexts(await extract()), original);
 
   const sendChat = message => evaluate(panel, `
@@ -220,6 +222,7 @@ try {
   assert.deepEqual(chatRequests[0].turns, [{ role: 'user', content: 'Put Pine first.' }]);
   const refinedOrder = [original[0], original[2], original[1]];
   assert.deepEqual(await ranked(), refinedOrder);
+  assert.deepEqual(await evaluate(page, `[...document.querySelectorAll('main li')].map(card => card.textContent)`), refinedOrder);
   assert.deepEqual(await transcript(), ['You: Put Pine first.', 'Assistant: Pine Trail is now first.']);
 
   chatReply = { reply: '<em>There are three trails.</em>', order: null };

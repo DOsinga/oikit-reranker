@@ -17,7 +17,8 @@ globalThis.fetch = async () => assert.fail('unencrypted remote endpoints are not
 await assert.rejects(complete({ ...settings, endpoint: 'http://provider.example' }, requestBody, signal), /use HTTPS/);
 globalThis.fetch = async (_url, { headers }) => {
   assert.equal(headers.Authorization, undefined);
-  return new Response('', { status: 403 });
+  return new Response('{"error":{"message":"Insufficient credits"}}', { status: 403 });
 };
-await assert.rejects(complete({ endpoint: 'http://localhost' }, requestBody, signal), /403/);
+await assert.rejects(complete({ endpoint: 'http://localhost' }, requestBody, signal),
+  /403.*Insufficient credits/);
 console.log('Transport: forwards opaque bytes and cancellation, enforces HTTPS outside loopback, and reports HTTP errors.');

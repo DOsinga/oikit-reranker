@@ -1,3 +1,7 @@
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.sidePanel.setOptions({ enabled: false }).catch(console.error);
+});
+
 chrome.action.onClicked.addListener(tab => {
   if (tab.id == null) return;
 
