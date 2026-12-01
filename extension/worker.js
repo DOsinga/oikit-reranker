@@ -1,12 +1,8 @@
-chrome.action.onClicked.addListener(async tab => {
+chrome.action.onClicked.addListener(tab => {
   if (tab.id == null) return;
 
-  try {
-    await chrome.sidePanel.setOptions({ tabId: tab.id, path: 'panel.html', enabled: true });
-    await chrome.sidePanel.open({ tabId: tab.id });
-  } catch (error) {
-    console.error(error);
-  }
+  chrome.sidePanel.setOptions({ tabId: tab.id, path: 'panel.html', enabled: true }).catch(console.error);
+  chrome.sidePanel.open({ tabId: tab.id }).catch(console.error);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
