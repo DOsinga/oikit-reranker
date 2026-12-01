@@ -129,8 +129,8 @@ try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: selector => globalThis.rerankerModel.sortCardsAlphabetically(selector),
-      args: ['main li'],
+      func: (selector, scores) => globalThis.rerankerModel.reorderCards(selector, scores),
+      args: ['main li', [2, 1, 0]],
     });
     return result;
   })()`);
