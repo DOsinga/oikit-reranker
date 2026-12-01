@@ -1,5 +1,11 @@
-// Chrome's automatic openPanelOnActionClick toggle skips the activeTab grant.
-// A normal action click grants access, then lets us open the panel in the gesture.
 chrome.action.onClicked.addListener(tab => {
-  chrome.sidePanel.open({ windowId: tab.windowId }).catch(console.error);
+  if (tab.id == null) return;
+
+  chrome.sidePanel.setOptions({ tabId: tab.id, path: 'panel.html', enabled: true }).catch(console.error);
+  chrome.sidePanel.open({ tabId: tab.id }).catch(console.error);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status !== 'loading') return;
+  chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(console.error);
 });
