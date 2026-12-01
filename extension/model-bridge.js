@@ -25,19 +25,19 @@
 
     sortCardsAlphabetically(cardSelector) {
       try {
-        const cards = [...document.querySelectorAll(cardSelector)];
+        const cards = [...document.querySelectorAll(cardSelector)].map(card => ({
+          card,
+          text: (card.innerText ?? card.textContent ?? '').trim(),
+        }));
         const markers = cards.map(() => document.createComment('oi-kit-card'));
-        cards.forEach((card, index) => card.replaceWith(markers[index]));
-        const sorted = cards.slice().sort((left, right) => {
-          const leftText = (left.innerText ?? left.textContent ?? '').trim();
-          const rightText = (right.innerText ?? right.textContent ?? '').trim();
-          return leftText.localeCompare(rightText, undefined, { sensitivity: 'base', numeric: true });
-        });
-        markers.forEach((marker, index) => marker.replaceWith(sorted[index]));
+        cards.forEach(({ card }, index) => card.replaceWith(markers[index]));
+        const sorted = cards.slice().sort((left, right) =>
+          left.text.localeCompare(right.text, undefined, { sensitivity: 'base', numeric: true }));
+        markers.forEach((marker, index) => marker.replaceWith(sorted[index].card));
         return {
           cardSelector,
           count: sorted.length,
-          texts: sorted.map(card => (card.innerText ?? card.textContent ?? '').trim()),
+          texts: sorted.map(({ text }) => text),
         };
       } catch (error) {
         return { error: `Could not reorder cards: ${error?.message ?? error}` };
