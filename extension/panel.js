@@ -45,7 +45,8 @@ async function inspect(settings) {
       target: { tabId }, func: () => globalThis.rerankerModel.capture(),
     });
     if (!snapshot || !documentId) throw new Error('Could not capture the active document.');
-    diagnostics = { ...diagnostics, snapshot: { url: snapshot.url, title: snapshot.title, htmlLength: snapshot.html.length, truncated: snapshot.truncated } };
+    if (snapshot.error) throw new Error(snapshot.error);
+    diagnostics = { ...diagnostics, snapshot: { url: snapshot.url, title: snapshot.title, candidateCount: snapshot.candidates.length, candidates: snapshot.candidates.map(candidate => ({ selector: candidate.selector, itemCount: candidate.itemCount })) } };
     showDebug(diagnostics);
     status.textContent = `Asking ${settings.model} to identify the result list…`;
     const recipe = await requestRecipe(settings, snapshot, request.signal);
@@ -61,6 +62,7 @@ async function inspect(settings) {
     const [{ result: extraction }] = await chrome.scripting.executeScript({
       target: { tabId }, func: value => globalThis.rerankerModel.extract(value), args: [recipe],
     });
+    if (extraction?.error) throw new Error(extraction.error);
     if (!extraction?.results) throw new Error('The extractor returned no result data.');
     query.textContent = extraction.query ? `Detected query: ${extraction.query}` : 'No query detected.';
     for (const result of extraction.results) {
